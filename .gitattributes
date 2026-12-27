@@ -1,0 +1,11 @@
+# Every text file is stored and checked out with LF line endings, whatever core.autocrlf
+# says on the machine that clones this repository.
+* text=auto eol=lf
+
+# os_schedule_gen's sample Task XML is UTF-16 with a byte-order mark, as schtasks /XML
+# expects, and its suite compares it byte for byte: never line-convert it.
+os_schedule_gen/samples/**/*.xml -text
+
+# Prebuilt macOS icon archives and PNG assets are binary: never line-convert them.
+*.icns -text
+*.png -text

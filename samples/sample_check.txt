@@ -1,0 +1,7 @@
+Running snapshot check on domain com.example.drive.fpext...
+disk <-> FSSnapshot failed on 142/2793 files
+FSSnapshot <-> FPSnapshot failed on 2/2793 files
+broken invariant is_on_disk_but_not_in_FS_Snapshot on 'Archive/2026/photo-001.jpg'
+broken invariant is_on_disk_but_not_in_FS_Snapshot on 'Archive/2026/photo-002.jpg'
+broken invariant is_untracked_but_should_be on 'Notes/quarterly-summary.md'
+broken invariant is_untracked_but_should_be on 'Notes/meeting-notes.md'

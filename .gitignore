@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.venv/
+# `pip install .` (with or without `[test]`) builds in place, leaving these beside the sources.
+build/
+*.egg-info/
+# SwiftPM build output and per-package state beside app/ and menubar_kit/swift/.
+.build/
+.swiftpm/

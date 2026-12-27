@@ -1,0 +1,95 @@
+# Declared so that `pip install .` and `pip install ".[test]"` are the only install steps
+# needed for test tooling. With no backend named, pip falls back to an implicit setuptools
+# it fetches unasked.
+[build-system]
+# 77 is the first setuptools to accept the SPDX `license` string in [project] (PEP 639).
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudvitals"
+version = "0.1.0"
+description = "macOS FileProvider diagnostics CLI and native SwiftUI menu-bar monitor."
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+# The oldest interpreter the installer and vendored libraries are written and type-checked
+# for, not the newest one on the machine that built it.
+requires-python = ">=3.12"
+# Standard library only at run time: the shared libraries ship beside cloudvitals.py.
+dependencies = []
+
+[project.optional-dependencies]
+# Test-only tools, never imported at run time.
+test = ["hypothesis==6.165.10", "mypy==2.3.1"]
+
+[tool.setuptools]
+# Deliberately empty. cloudvitals.py runs directly and places src/ and the vendored
+# libraries beside it on sys.path; installing this distribution installs metadata and test
+# tools only.
+packages = []
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "PGH003", "PGH004", "D"]
+ignore = ["D401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.per-file-ignores]
+# Test method names self-document; a docstring per test would be noise.
+"**/test_*.py" = ["D"]
+
+[tool.mypy]
+python_version = "3.12"
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+# cloudvitals.py and its tests place src/, tests/, and the vendored libraries at the
+# repository root on sys.path at run time. mypy cannot see runtime sys.path inserts, so
+# these entries make those imports resolve.
+mypy_path = [
+  "$MYPY_CONFIG_FILE_DIR",
+  "$MYPY_CONFIG_FILE_DIR/src",
+  "$MYPY_CONFIG_FILE_DIR/tests",
+  "$MYPY_CONFIG_FILE_DIR/stdio_utf8",
+  "$MYPY_CONFIG_FILE_DIR/help_formatter",
+  "$MYPY_CONFIG_FILE_DIR/atomic_write",
+  "$MYPY_CONFIG_FILE_DIR/bounded_run",
+  "$MYPY_CONFIG_FILE_DIR/bounded_run/src",
+  "$MYPY_CONFIG_FILE_DIR/live_pid_guard",
+  "$MYPY_CONFIG_FILE_DIR/os_schedule_gen",
+  "$MYPY_CONFIG_FILE_DIR/os_schedule_gen/src",
+  "$MYPY_CONFIG_FILE_DIR/launchd_agent",
+  "$MYPY_CONFIG_FILE_DIR/launchd_agent/src",
+  "$MYPY_CONFIG_FILE_DIR/scratch_layout",
+  "$MYPY_CONFIG_FILE_DIR/signed_app",
+  "$MYPY_CONFIG_FILE_DIR/signed_app/src",
+  "$MYPY_CONFIG_FILE_DIR/signed_app/tests",
+  "$MYPY_CONFIG_FILE_DIR/inkscape_locate",
+  "$MYPY_CONFIG_FILE_DIR/swift_gate/src",
+  "$MYPY_CONFIG_FILE_DIR/pyproject_config",
+  "$MYPY_CONFIG_FILE_DIR/pyproject_config/src",
+  "$MYPY_CONFIG_FILE_DIR/venv_prune",
+  "$MYPY_CONFIG_FILE_DIR/nested_checkout",
+  "$MYPY_CONFIG_FILE_DIR/tool_subdirs",
+  "$MYPY_CONFIG_FILE_DIR/menubar_kit",
+  "$MYPY_CONFIG_FILE_DIR/menubar_kit/src",
+  "$MYPY_CONFIG_FILE_DIR/menubar_kit/tests",
+  "$MYPY_CONFIG_FILE_DIR/status_report",
+]
+
+# CloudVitals's Swift package and menubar_kit's are gated by swift_gate, which ships here:
+# run python3 swift_gate/swift_gate.py --path app and --path menubar_kit/swift on macOS.
+[tool.swift_gate]
+# The macOS deployment floor both packages declare, exactly.
+macos_floor = "14"
+# Real-host seams (Process, URLResourceKey, clonefile, SwiftUI, AppKit, and executables)
+# are smoke-tested rather than held to the unit region-coverage bar.
+exclude = [
+  "app/Sources/CloudVitalsLive",
+  "app/Sources/cloudvitals",
+  "app/Sources/cloudvitals-menubar",
+  "menubar_kit/swift/Sources/MenubarKitViews",
+]

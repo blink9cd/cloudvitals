@@ -1,0 +1,14 @@
+{
+  "version": "0.1.0",
+  "bundle_id": "local.cloudvitals.menubar",
+  "launchd_label": "local.cloudvitals.menubar",
+  "display_name": "CloudVitals",
+  "app_name": "CloudVitals.app",
+  "executable": "cloudvitals-menubar",
+  "cli_executable": "cloudvitals",
+  "data_dir": "Library/Application Support/cloudvitals",
+  "app_dir": "Applications",
+  "settings_file": "Library/Application Support/cloudvitals/settings.json",
+  "signing_config": ".config/swift_gate/signing.toml",
+  "launch_agents_dir": "Library/LaunchAgents"
+}
