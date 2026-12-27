@@ -117,6 +117,9 @@ final class CloudVitalsViewModel {
   /// Discovered CloudStorage domains from the latest report.
   var domains: [DomainInfo] { report?.domains ?? [] }
 
+  /// Root CloudStorage directory path (`~/Library/CloudStorage`).
+  var cloudStorageRoot: String { service.fileSystem.cloudStorageRoot }
+
   /// Live FileProvider byte transfer progress, if active.
   var transferProgress: TransferProgress? { report?.transferProgress }
 

@@ -6,16 +6,43 @@ import SwiftUI
 /// Tab 2: Folder picker and per-subfolder upload, on-disk, cloud-only, and error breakdown.
 struct FolderMonitorTabView: View {
   let viewModel: CloudVitalsViewModel
+  let onOpenGuidedRepair: (RepairAction) -> Void
 
-  private static let maxDisplayedBlockers = 50
   private static let metricGridColumns = Array(
     repeating: GridItem(.flexible(), spacing: 10),
     count: 4
   )
 
+  private var normalizedSelectedPath: String {
+    URL(fileURLWithPath: viewModel.selectedFolderPath).standardizedFileURL.path
+  }
+
+  private var normalizedCloudStorageRoot: String {
+    URL(fileURLWithPath: viewModel.cloudStorageRoot).standardizedFileURL.path
+  }
+
+  private var canNavigateUp: Bool {
+    let current = normalizedSelectedPath
+    return current != "/" && current != normalizedCloudStorageRoot
+  }
+
+  private var parentFolderPath: String {
+    URL(fileURLWithPath: normalizedSelectedPath)
+      .deletingLastPathComponent()
+      .standardizedFileURL.path
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack(spacing: 10) {
+        Button {
+          viewModel.inspectFolder(path: parentFolderPath)
+        } label: {
+          Label("Up", systemImage: "chevron.left")
+        }
+        .disabled(viewModel.isInspectingFolder || !canNavigateUp)
+        .help("Open parent folder")
+
         Image(systemName: "folder")
           .foregroundStyle(.secondary)
         Text(verbatim: viewModel.selectedFolderPath)
@@ -58,120 +85,78 @@ struct FolderMonitorTabView: View {
 
   private func folderSummaryContent(_ report: FolderSyncReport) -> some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
-        LazyVGrid(columns: Self.metricGridColumns, spacing: 10) {
-          MetricTile(
-            label: "Total",
-            value: "\(report.totalFiles)",
-            subtitle: formatBytes(report.totalBytes)
-          )
-          MetricTile(
-            label: "On Disk",
-            value: formatBytes(report.allocatedBytes),
-            subtitle: "Local bytes"
-          )
-          MetricTile(
-            label: "Cloud-Only",
-            value: formatBytes(report.cloudOnlyBytes),
-            subtitle: "Dataless"
-          )
-          MetricTile(label: "Uploaded", value: "\(report.uploadedCount)", subtitle: "Synced")
-          MetricTile(label: "Uploading", value: "\(report.uploadingCount)", subtitle: "In flight")
-          MetricTile(
-            label: "Untracked",
-            value: "\(report.untrackedCount)",
-            subtitle: formatBytes(report.untrackedBytes)
-          )
-          MetricTile(label: "Errors", value: "\(report.errorCount)", subtitle: "Upload errors")
-          MetricTile(
-            label: "Blockers",
-            value: "\(report.syncBlockers.count)",
-            subtitle: "Filename lint"
-          )
-        }
-        Text(verbatim: "Subfolders (\(report.subfolders.count))")
-          .font(.subheadline.weight(.semibold))
-        ForEach(report.subfolders) { subfolder in
-          subfolderRow(subfolder)
-          Divider()
-        }
-        syncBlockersSection(report.syncBlockers)
-        samplePathsSection(title: "Sample Untracked Paths", paths: report.sampleUntrackedPaths)
-        samplePathsSection(title: "Sample Errored Paths", paths: report.sampleErrorPaths)
+      VStack(alignment: .leading, spacing: 18) {
+        metricTilesGrid(report)
+        FolderSubfoldersSection(
+          rootPath: report.rootPath,
+          subfolders: report.subfolders,
+          isInspecting: viewModel.isInspectingFolder,
+          onOpenSubfolder: { subfolderPath in
+            viewModel.inspectFolder(path: subfolderPath)
+          }
+        )
+        FolderLargestFilesSection(
+          rootPath: report.rootPath,
+          files: report.largestLocalFiles,
+          allocatedBytes: report.allocatedBytes,
+          uploadedCount: report.uploadedCount,
+          onFreeUpSpace: {
+            onOpenGuidedRepair(.evictUploaded)
+          }
+        )
+        FolderSyncBlockersSection(
+          rootPath: report.rootPath,
+          blockers: report.syncBlockers
+        )
+        FolderSamplePathsSection(
+          rootPath: report.rootPath,
+          title: "Sample Untracked Paths",
+          symbolName: "questionmark.folder",
+          tint: .orange,
+          paths: report.sampleUntrackedPaths
+        )
+        FolderSamplePathsSection(
+          rootPath: report.rootPath,
+          title: "Sample Errored Paths",
+          symbolName: "exclamationmark.octagon",
+          tint: .red,
+          paths: report.sampleErrorPaths
+        )
       }
+      .padding(.trailing, 14)
     }
   }
 
-  private func subfolderRow(_ subfolder: SubfolderSummary) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 8) {
-        Text(verbatim: subfolder.name)
-          .font(.callout.weight(.medium))
-          .lineLimit(1)
-          .truncationMode(.middle)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        Text(verbatim: formatBytes(subfolder.totalBytes))
-          .font(.callout.weight(.medium).monospacedDigit())
-      }
-      HStack(spacing: 12) {
-        Text(verbatim: "Up: \(subfolder.uploadedCount)")
-          .foregroundStyle(.secondary)
-        Text(verbatim: "Active: \(subfolder.uploadingCount)")
-          .foregroundStyle(subfolder.uploadingCount > 0 ? .blue : .secondary)
-        Text(verbatim: "Untracked: \(subfolder.untrackedCount)")
-          .foregroundStyle(subfolder.untrackedCount > 0 ? .orange : .secondary)
-        Text(verbatim: "Err: \(subfolder.errorCount)")
-          .foregroundStyle(subfolder.errorCount > 0 ? .red : .secondary)
-        Spacer()
-        Text(verbatim: "Disk: \(formatBytes(subfolder.allocatedBytes))")
-          .foregroundStyle(.secondary)
-        Text(verbatim: "Cloud: \(formatBytes(subfolder.cloudOnlyBytes))")
-          .foregroundStyle(.secondary)
-      }
-      .font(.caption.monospacedDigit())
-    }
-    .padding(.vertical, 4)
-  }
-
-  @ViewBuilder
-  private func syncBlockersSection(_ blockers: [SyncBlocker]) -> some View {
-    if !blockers.isEmpty {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(verbatim: "Sync-Blocking Filenames (\(blockers.count))")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.orange)
-        ForEach(blockers.prefix(Self.maxDisplayedBlockers)) { blocker in
-          Text(verbatim: "[\(blocker.kind.rawValue)] \(blocker.relativePath): \(blocker.detail)")
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
-        }
-        if blockers.count > Self.maxDisplayedBlockers {
-          Text(
-            verbatim:
-              "Showing first \(Self.maxDisplayedBlockers) of \(blockers.count) items"
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .padding(.top, 2)
-        }
-      }
-    }
-  }
-
-  @ViewBuilder
-  private func samplePathsSection(title: String, paths: [String]) -> some View {
-    if !paths.isEmpty {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(verbatim: title)
-          .font(.subheadline.weight(.semibold))
-        ForEach(paths, id: \.self) { path in
-          Text(verbatim: path)
-            .font(.caption.monospaced())
-            .foregroundStyle(.secondary)
-            .textSelection(.enabled)
-        }
-      }
+  private func metricTilesGrid(_ report: FolderSyncReport) -> some View {
+    LazyVGrid(columns: Self.metricGridColumns, spacing: 10) {
+      MetricTile(
+        label: "Total",
+        value: "\(report.totalFiles)",
+        subtitle: formatFolderBytes(report.totalBytes)
+      )
+      MetricTile(
+        label: "On Disk",
+        value: formatFolderBytes(report.allocatedBytes),
+        subtitle: "Local bytes"
+      )
+      MetricTile(
+        label: "Cloud-Only",
+        value: formatFolderBytes(report.cloudOnlyBytes),
+        subtitle: "Dataless"
+      )
+      MetricTile(label: "Uploaded", value: "\(report.uploadedCount)", subtitle: "Synced")
+      MetricTile(label: "Uploading", value: "\(report.uploadingCount)", subtitle: "In flight")
+      MetricTile(
+        label: "Untracked",
+        value: "\(report.untrackedCount)",
+        subtitle: formatFolderBytes(report.untrackedBytes)
+      )
+      MetricTile(label: "Errors", value: "\(report.errorCount)", subtitle: "Upload errors")
+      MetricTile(
+        label: "Blockers",
+        value: "\(report.syncBlockers.count)",
+        subtitle: "Filename lint"
+      )
     }
   }
 
@@ -184,10 +169,6 @@ struct FolderMonitorTabView: View {
     if panel.runModal() == .OK, let url = panel.url {
       viewModel.inspectFolder(path: url.standardizedFileURL.path)
     }
-  }
-
-  private func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
   }
 }
 

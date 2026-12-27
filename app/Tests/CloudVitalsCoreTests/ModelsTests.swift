@@ -108,6 +108,17 @@ import Testing
   )
   #expect(subfolder.id == "Photos")
 
+  let localFile = LocalFileEntry(
+    relativePath: "Photos/a.jpg",
+    allocatedBytes: 1024,
+    totalBytes: 1024,
+    isUploaded: true,
+    isUploading: false,
+    hasUploadError: false,
+    isSafeToEvict: true
+  )
+  #expect(localFile.id == "Photos/a.jpg")
+
   let folderReport = FolderSyncReport(
     rootPath: "/Volumes/Test/CloudStorage/Example",
     totalFiles: 14,
@@ -121,7 +132,8 @@ import Testing
     subfolders: [subfolder],
     sampleUntrackedPaths: ["Photos/a.jpg"],
     sampleErrorPaths: ["Photos/b.jpg"],
-    transferProgress: TransferProgress(completedBytes: 1024, totalBytes: 2048, activeJobCount: 1)
+    transferProgress: TransferProgress(completedBytes: 1024, totalBytes: 2048, activeJobCount: 1),
+    largestLocalFiles: [localFile]
   )
   let decodedFolder = try decoder.decode(FolderSyncReport.self, from: encoder.encode(folderReport))
   #expect(decodedFolder == folderReport)

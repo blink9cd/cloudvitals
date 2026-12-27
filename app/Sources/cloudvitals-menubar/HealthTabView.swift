@@ -70,6 +70,7 @@ struct HealthTabView: View {
             }
           }
         }
+        .padding(.trailing, 14)
       }
     }
   }

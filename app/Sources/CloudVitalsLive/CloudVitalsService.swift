@@ -4,7 +4,7 @@ import Foundation
 /// Namespace exposing the CloudVitalsLive package version for downstream executables.
 public enum CloudVitalsLiveMarker: Sendable {
   /// Semantic package version string.
-  public static let version = "0.2.0"
+  public static let version = "0.3.0"
 }
 
 /// High-level service orchestrating CloudVitals diagnostics, folder scans, and safe repairs.

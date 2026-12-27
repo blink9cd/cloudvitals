@@ -93,21 +93,17 @@ public struct ScrollableRows<Row, ID: Hashable, Content: View>: View {
   }
 }
 
-/// Visual constants for `FoldScroll`'s inset scroll well and edge fades.
+/// Visual constants for `FoldScroll`'s dynamic edge fades.
 private enum FoldScrollStyle {
   static let scrollSpace = "MenubarKit.FoldScroll"
-  static let cornerRadius: CGFloat = 6
-  static let wellFillOpacity = 0.035
-  static let wellBorderOpacity = 0.12
-  static let wellBorderWidth: CGFloat = 0.75
   static let topFadeHeight: CGFloat = 12
   static let bottomFadeHeight: CGFloat = 18
 }
 
 /// An open fold's or scrollable section's rows, set as a section's are, scrolling once they
 /// are taller than `maxHeight` (defaulting to `MenuFit.foldHeight`). When overflowing, it
-/// frames the list in a subtle inset well with dynamic top/bottom edge fades and a bottom
-/// chevron while more rows sit off-screen.
+/// adds dynamic top/bottom edge fades and a subtle bottom chevron while more rows sit
+/// off-screen, staying borderless so it blends into the flat menu.
 struct FoldScroll<Content: View>: View {
   private let maxHeight: Double?
   private let content: Content
@@ -153,20 +149,6 @@ struct FoldScroll<Content: View>: View {
           .padding(.bottom, 1)
           .allowsHitTesting(false)
           .accessibilityHidden(true)
-      }
-    }
-    .background {
-      if scrollable {
-        RoundedRectangle(cornerRadius: FoldScrollStyle.cornerRadius)
-          .fill(Color.primary.opacity(FoldScrollStyle.wellFillOpacity))
-      }
-    }
-    .overlay {
-      if scrollable {
-        RoundedRectangle(cornerRadius: FoldScrollStyle.cornerRadius)
-          .strokeBorder(
-            Color.primary.opacity(FoldScrollStyle.wellBorderOpacity),
-            lineWidth: FoldScrollStyle.wellBorderWidth)
       }
     }
   }

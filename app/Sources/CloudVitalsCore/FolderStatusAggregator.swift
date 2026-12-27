@@ -45,7 +45,8 @@ public enum FolderStatusAggregator {
     rootPath: String,
     entries: [FileSyncMetadata],
     transferProgress: TransferProgress? = nil,
-    sampleLimit: Int = 20
+    sampleLimit: Int = 20,
+    maxLargestLocalFiles: Int = 20
   ) -> FolderSyncReport {
     let effectiveLimit = max(0, sampleLimit)
     var totals = SubfolderAccumulator()
@@ -75,8 +76,6 @@ public enum FolderStatusAggregator {
       .map { name, accumulator in accumulator.summary(named: name) }
       .sorted { $0.name < $1.name }
 
-    let syncBlockers = FilenameLint.scan(entries: entries)
-
     return FolderSyncReport(
       rootPath: rootPath,
       totalFiles: totalFiles,
@@ -92,7 +91,37 @@ public enum FolderStatusAggregator {
       sampleUntrackedPaths: sampleUntrackedPaths,
       sampleErrorPaths: sampleErrorPaths,
       transferProgress: transferProgress,
-      syncBlockers: syncBlockers
+      syncBlockers: FilenameLint.scan(entries: entries),
+      largestLocalFiles: selectLargestLocalFiles(from: entries, limit: maxLargestLocalFiles)
+    )
+  }
+
+  private static func selectLargestLocalFiles(
+    from entries: [FileSyncMetadata],
+    limit: Int
+  ) -> [LocalFileEntry] {
+    let effectiveLimit = max(0, limit)
+    let localFiles = entries.compactMap { entry -> LocalFileEntry? in
+      guard !entry.isDirectory, entry.allocatedBytes > 0 else { return nil }
+      return LocalFileEntry(
+        relativePath: entry.relativePath,
+        allocatedBytes: entry.allocatedBytes,
+        totalBytes: entry.fileSize,
+        isUploaded: entry.isUploaded,
+        isUploading: entry.isUploading,
+        hasUploadError: entry.uploadingError != nil,
+        isSafeToEvict: entry.isSafeToEvict
+      )
+    }
+    return Array(
+      localFiles
+        .sorted { lhs, rhs in
+          if lhs.allocatedBytes != rhs.allocatedBytes {
+            return lhs.allocatedBytes > rhs.allocatedBytes
+          }
+          return lhs.relativePath < rhs.relativePath
+        }
+        .prefix(effectiveLimit)
     )
   }
 

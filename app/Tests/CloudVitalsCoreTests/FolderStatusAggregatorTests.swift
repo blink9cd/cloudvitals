@@ -26,6 +26,7 @@ private func makeEntry(
   _ path: String,
   isDirectory: Bool = false,
   size: Int64 = 0,
+  allocatedBytes: Int64? = nil,
   uploaded: Bool = false,
   uploading: Bool = false,
   excluded: Bool = false,
@@ -35,6 +36,7 @@ private func makeEntry(
     relativePath: path,
     isDirectory: isDirectory,
     fileSize: size,
+    allocatedBytes: allocatedBytes,
     isUploaded: uploaded,
     isUploading: uploading,
     isExcludedFromSync: excluded,
@@ -135,4 +137,86 @@ private func makeSampleEntries() -> [FileSyncMetadata] {
 
   #expect(customReport.sampleUntrackedPaths.count == 3)
   #expect(customReport.sampleErrorPaths.count == 3)
+}
+
+@Test func aggregateCollectsLargestLocalFilesSortedAndExcludesDatalessAndDirectories() {
+  let entries: [FileSyncMetadata] = [
+    makeEntry("Videos", isDirectory: true, size: 9_000, allocatedBytes: 9_000),
+    makeEntry("CloudOnly/movie.mov", size: 5_000, allocatedBytes: 0, uploaded: true),
+    makeEntry("Docs/beta.pdf", size: 2_000, allocatedBytes: 2_000, uploaded: true),
+    makeEntry("Docs/alpha.pdf", size: 2_000, allocatedBytes: 2_000, uploading: true),
+    makeEntry("Media/clip.mp4", size: 8_000, allocatedBytes: 6_000, uploaded: true),
+    makeEntry("Media/broken.zip", size: 4_000, allocatedBytes: 4_000, error: "timeout"),
+    makeEntry(
+      "Media/excluded.tmp",
+      size: 1_000,
+      allocatedBytes: 1_000,
+      uploaded: true,
+      excluded: true
+    ),
+  ]
+
+  let report = FolderStatusAggregator.aggregate(
+    rootPath: "/Volumes/Test/CloudStorage/Example",
+    entries: entries
+  )
+
+  #expect(
+    report.largestLocalFiles.map(\.relativePath) == [
+      "Media/clip.mp4",
+      "Media/broken.zip",
+      "Docs/alpha.pdf",
+      "Docs/beta.pdf",
+      "Media/excluded.tmp",
+    ]
+  )
+  #expect(report.largestLocalFiles[0].id == "Media/clip.mp4")
+  #expect(report.largestLocalFiles[0].allocatedBytes == 6_000)
+  #expect(report.largestLocalFiles[0].totalBytes == 8_000)
+  #expect(report.largestLocalFiles[0].isUploaded)
+  #expect(!report.largestLocalFiles[0].isUploading)
+  #expect(!report.largestLocalFiles[0].hasUploadError)
+  #expect(report.largestLocalFiles[0].isSafeToEvict)
+
+  #expect(report.largestLocalFiles[1].hasUploadError)
+  #expect(!report.largestLocalFiles[1].isSafeToEvict)
+
+  #expect(report.largestLocalFiles[2].isUploading)
+  #expect(!report.largestLocalFiles[2].isSafeToEvict)
+
+  #expect(report.largestLocalFiles[3].isSafeToEvict)
+  #expect(!report.largestLocalFiles[4].isSafeToEvict)
+}
+
+@Test func aggregateCapsLargestLocalFilesAtMaxLimit() {
+  let entries = (1...25).map { index in
+    makeEntry(
+      "Files/item-\(String(format: "%02d", index)).bin",
+      size: Int64(index * 100),
+      allocatedBytes: Int64(index * 100),
+      uploaded: true
+    )
+  }
+
+  let defaultReport = FolderStatusAggregator.aggregate(
+    rootPath: "/Volumes/Test/CloudStorage/Example",
+    entries: entries
+  )
+  #expect(defaultReport.largestLocalFiles.count == 20)
+  #expect(defaultReport.largestLocalFiles.first?.relativePath == "Files/item-25.bin")
+  #expect(defaultReport.largestLocalFiles.last?.relativePath == "Files/item-06.bin")
+
+  let customReport = FolderStatusAggregator.aggregate(
+    rootPath: "/Volumes/Test/CloudStorage/Example",
+    entries: entries,
+    maxLargestLocalFiles: 3
+  )
+  #expect(customReport.largestLocalFiles.count == 3)
+  #expect(
+    customReport.largestLocalFiles.map(\.relativePath) == [
+      "Files/item-25.bin",
+      "Files/item-24.bin",
+      "Files/item-23.bin",
+    ]
+  )
 }

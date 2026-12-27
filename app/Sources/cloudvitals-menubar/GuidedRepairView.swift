@@ -47,6 +47,7 @@ struct GuidedRepairTabView: View {
         serviceRecoverySection
         folderActionsSection
       }
+      .padding(.trailing, 14)
     }
   }
 

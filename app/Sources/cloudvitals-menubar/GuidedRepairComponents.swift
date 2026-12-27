@@ -55,6 +55,7 @@ struct RepairConfirmationSheet: View {
             }
           }
         }
+        .padding(.trailing, 14)
       }
       .frame(maxHeight: 260)
       HStack {

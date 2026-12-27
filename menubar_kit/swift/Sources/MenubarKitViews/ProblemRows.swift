@@ -80,16 +80,18 @@ public struct ProblemRow: View {
   private let help: String?
   private let path: String?
   private let onOpen: (@MainActor () -> Void)?
+  private let compact: Bool
   private let control: AcknowledgeControl
   private let actions: [RowAction]
 
   /// A row for `name` lit `light`, with its reason `detail` and an optional `time`, opening
   /// `onOpen` (or `path` when `onOpen` is nil) on a click, with the button `control` asks for
   /// and its own `actions`, each title used once. `help` adds to the tooltip, which always
-  /// holds the whole reason.
+  /// holds the whole reason. When `compact` is true, a problem row without actions stays on
+  /// one inline line (showing the first line of `detail` and the full reason in the tooltip).
   public init(
     light: Light, name: String, detail: String, time: String? = nil, help: String? = nil,
-    path: String? = nil, onOpen: (@MainActor () -> Void)? = nil,
+    path: String? = nil, onOpen: (@MainActor () -> Void)? = nil, compact: Bool = false,
     control: AcknowledgeControl = .none, actions: [RowAction] = []
   ) {
     self.light = light
@@ -99,6 +101,7 @@ public struct ProblemRow: View {
     self.help = help
     self.path = path
     self.onOpen = onOpen
+    self.compact = compact
     self.control = control
     self.actions = actions
   }
@@ -111,17 +114,35 @@ public struct ProblemRow: View {
   }
 
   public var body: some View {
-    if light.isProblem || control.isShown || !actions.isEmpty {
+    if !compact && (light.isProblem || control.isShown || !actions.isEmpty) {
       VStack(alignment: .leading, spacing: 0) {
         withIconColumn { firstLine }
         if !detail.isEmpty || !actions.isEmpty { reasonAndActions }
       }
-    } else {
-      withIconColumn {
-        OpensPage(onOpen: openAction) {
-          HealthRow(light: light, name: name, detail: detail, time: time, help: help)
-        }
+    } else if compact && !actions.isEmpty {
+      VStack(alignment: .leading, spacing: 0) {
+        compactLine
+        reasonAndActions
       }
+    } else {
+      compactLine
+    }
+  }
+
+  /// First line of `detail` for single-line inline display; the full detail stays in `tooltip`.
+  private var inlineDetail: String {
+    detail.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? detail
+  }
+
+  /// A single-line row keeping the icon column, click target, quiet opacity, and full tooltip.
+  private var compactLine: some View {
+    withIconColumn {
+      OpensPage(onOpen: openAction) {
+        HealthRow(
+          light: light, name: name, detail: compact ? inlineDetail : detail, time: time,
+          help: compact ? tooltip : help)
+      }
+      .opacity(opacity)
     }
   }
 

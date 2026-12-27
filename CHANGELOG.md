@@ -2,6 +2,27 @@
 
 Notable changes to CloudVitals, newest first.
 
+## 0.3.0 - 2026-12-27
+
+### Added
+
+- Clickable subfolder drill-down in **Folder Monitor** with an **Up** navigation button and
+  per-subfolder **Reveal in Finder** actions.
+- **Largest Files On Disk** breakdown (`LocalFileEntry` / `largestLocalFiles` in
+  `FolderSyncReport`) sorted by local allocated bytes, with upload status badges, **Reveal
+  in Finder** buttons, and a **Free Up Space...** shortcut to **Guided Repair -> Evict
+  Uploaded Files**.
+- Structured **Sync-Blocking Filenames** cards with category pills (`Illegal Character`,
+  `Trailing Space/Dot`, `Path Too Long`, `AppleDouble`), plain-English **How to fix**
+  guidance, and **Reveal in Finder** buttons on every row, plus **Reveal in Finder** on
+  sample untracked and errored paths.
+
+### Fixed
+
+- Added trailing ScrollView gutter padding across **Health**, **Folder Monitor**, **Guided
+  Repair**, and the repair confirmation sheet so macOS overlay scrollbars no longer cover
+  right-aligned badges, sizes, or buttons.
+
 ## 0.2.0 - 2026-12-27
 
 ### Added

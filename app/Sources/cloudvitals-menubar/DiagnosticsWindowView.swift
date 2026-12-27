@@ -62,11 +62,17 @@ struct DiagnosticsWindowView: View {
         .disabled(selectedTab != .health)
         .accessibilityHidden(selectedTab != .health)
 
-        FolderMonitorTabView(viewModel: viewModel)
-          .opacity(selectedTab == .folderMonitor ? 1 : 0)
-          .allowsHitTesting(selectedTab == .folderMonitor)
-          .disabled(selectedTab != .folderMonitor)
-          .accessibilityHidden(selectedTab != .folderMonitor)
+        FolderMonitorTabView(
+          viewModel: viewModel,
+          onOpenGuidedRepair: { action in
+            highlightedRepairAction = action
+            selectedTab = .guidedRepair
+          }
+        )
+        .opacity(selectedTab == .folderMonitor ? 1 : 0)
+        .allowsHitTesting(selectedTab == .folderMonitor)
+        .disabled(selectedTab != .folderMonitor)
+        .accessibilityHidden(selectedTab != .folderMonitor)
 
         GuidedRepairTabView(
           viewModel: viewModel,

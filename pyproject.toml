@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloudvitals"
-version = "0.2.0"
+version = "0.3.0"
 description = "macOS FileProvider diagnostics CLI and native SwiftUI menu-bar monitor."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
