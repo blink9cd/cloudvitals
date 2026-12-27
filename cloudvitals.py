@@ -13,6 +13,7 @@ Entry point assumptions: run as a script from any working directory, or imported
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -84,6 +85,7 @@ MODES: Final = ("version", "bundle", "install", "uninstall", "status")
 FORMATS: Final = ("table", "json")
 ENTRY_SCRIPT: Final = Path(__file__).resolve()
 LAYOUT_FILE: Final = _HERE / "layout.json"
+ENTITLEMENTS_FILE: Final = _HERE / "entitlements.plist"
 LAYOUT_NAME_KEYS: Final = frozenset({"cli_executable"})
 ICON_DIR: Final = _HERE / "icon"
 LARGE_ICON: Final = ICON_DIR / "app-icon.svg"
@@ -146,9 +148,21 @@ def icon_resources(
     return {app_icon.ICNS_NAME: icns}
 
 
+AUTOMATION_PROMPT: Final = (
+    "CloudVitals asks the selected cloud storage provider app to quit cleanly "
+    "during guided repair (restart-provider) before relaunching it."
+)
+
 DEFAULT_BUNDLE_OPTIONS: Final[mk_bundle.BundleOptions] = mk_bundle.BundleOptions(
     hardened_runtime=True,
-    plist_extra=MappingProxyType({"CFBundleIconFile": app_icon.ICON_FILE_KEY}),
+    automation_prompt=AUTOMATION_PROMPT,
+    entitlements=ENTITLEMENTS_FILE,
+    plist_extra=MappingProxyType(
+        {
+            "CFBundleIconFile": app_icon.ICON_FILE_KEY,
+            "LSUIElement": False,
+        }
+    ),
     resources=icon_resources,
 )
 
@@ -172,6 +186,8 @@ def bundle_options(
     )
     return mk_bundle.BundleOptions(
         hardened_runtime=True,
+        automation_prompt=DEFAULT_BUNDLE_OPTIONS.automation_prompt,
+        entitlements=DEFAULT_BUNDLE_OPTIONS.entitlements,
         plist_extra=DEFAULT_BUNDLE_OPTIONS.plist_extra,
         resources=icon_resources,
         secure_timestamp=secure_timestamp,
@@ -382,15 +398,17 @@ def _run_install(
             f"the interpreter {python} is not an absolute path; run install with one"
         )
     bin_dir = cv_cli_bin.resolve_cli_bin_dir(cli_bin_dir, host.home)
+    pkg = package_dir(host)
+    built_cli = cv_cli_bin.build_cli_binary(host, layout, pkg)
     plan = mk_agent.AppInstall(
         settings=build_settings(layout, python, host.script.resolve()),
         environment=agent_environment(host.home, host.fstab),
         stopped_note=STOPPED_NOTE,
         bundle=DEFAULT_BUNDLE_OPTIONS,
     )
-    code = mk_agent.install_app(host, layout, package_dir(host), plan)
+    code = mk_agent.install_app(host, layout, pkg, plan)
     if code == 0:
-        cv_cli_bin.install_cli_binary(host, layout, package_dir(host), bin_dir)
+        cv_cli_bin.install_cli_binary(host, layout, pkg, bin_dir, built=built_cli)
     return code
 
 
@@ -450,7 +468,10 @@ def main(
     built: list[app_host.Host] = []
 
     def source() -> app_host.Host:
-        built.append(host if host is not None else real_host())  # pragma: no branch
+        resolved = host if host is not None else real_host()  # pragma: no branch
+        if out is not None:
+            resolved = dataclasses.replace(resolved, out=out)
+        built.append(resolved)
         return built[-1]
 
     try:

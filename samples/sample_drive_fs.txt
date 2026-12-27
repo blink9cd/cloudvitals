@@ -4,7 +4,7 @@
   change_ids_up_to_date: false
   largest_local_change_id: 84210
   fetching_changes: true
-2026-12-26T09:01:12.400ZE [4102] Upload failed for item 9012: transient network timeout
+2026-12-26T09:01:12.400ZE [4102] Upload failed for item:9012: transient network timeout
 2026-12-26T09:01:15.050ZW [4102] Backoff retry scheduled in 30s
 2026-12-26T09:04:00.000ZI [4102] Sync engine activity state:
   operation_queue_size: 3

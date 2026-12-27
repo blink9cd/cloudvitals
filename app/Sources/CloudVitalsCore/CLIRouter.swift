@@ -10,6 +10,8 @@ public enum CLICommand: Sendable, Equatable {
   case doctor(path: String?, providerID: String?, json: Bool)
   /// Inspects per-folder cloud synchronization status.
   case status(path: String, watch: Bool, intervalSeconds: Int, json: Bool)
+  /// Scans a folder for filenames and paths that block cloud synchronization.
+  case lint(path: String, json: Bool)
   /// Plans or executes a safe repair action (`dryRun == true` unless `--yes` is passed).
   case fix(request: RepairRequest, dryRun: Bool, json: Bool)
 }
@@ -28,6 +30,8 @@ public enum CLIParseError: Error, Sendable, Equatable {
   case invalidValue(option: String, value: String)
   /// Positional argument was supplied where only named options are accepted.
   case positionalArgumentNotAllowed(String)
+  /// Option is not valid for the selected subcommand action.
+  case unsupportedOption(option: String, forAction: String)
 
   /// Actionable human-readable error message.
   public var message: String {
@@ -44,6 +48,8 @@ public enum CLIParseError: Error, Sendable, Equatable {
       return "Invalid value '\(value)' for option '\(option)'."
     case .positionalArgumentNotAllowed(let argument):
       return "Positional argument '\(argument)' is not allowed; use named options instead."
+    case .unsupportedOption(let option, let action):
+      return "Option '\(option)' is not supported for action '\(action)'."
     }
   }
 }
@@ -76,6 +82,8 @@ public enum CLIRouter {
       return parseIfHelp(topic: command, rest: rest) ?? parseDoctor(rest)
     case "status":
       return parseIfHelp(topic: command, rest: rest) ?? parseStatus(rest)
+    case "lint":
+      return parseIfHelp(topic: command, rest: rest) ?? parseLint(rest)
     case "fix":
       return parseIfHelp(topic: command, rest: rest) ?? parseFix(rest)
     default:
@@ -153,6 +161,32 @@ public enum CLIRouter {
     )
   }
 
+  private static func parseLint(_ args: [String]) -> Result<CLICommand, CLIParseError> {
+    var path: String?
+    var json = false
+    var index = 0
+    while index < args.count {
+      let arg = args[index]
+      switch arg {
+      case "--path":
+        if let error = readInto(arg, args: args, index: &index, assign: { path = $0 }) {
+          return .failure(error)
+        }
+      case "--json":
+        json = true
+      default:
+        return .failure(unexpectedArgumentError(arg))
+      }
+      index += 1
+    }
+    guard let requiredPath = path else {
+      return .failure(.missingRequiredOption("--path"))
+    }
+    return .success(.lint(path: requiredPath, json: json))
+  }
+}
+
+extension CLIRouter {
   private static func applyStatusOption(
     _ arg: String,
     args: [String],
@@ -179,7 +213,7 @@ public enum CLIRouter {
     index: inout Int,
     options: inout StatusOptions
   ) -> CLIParseError? {
-    switch readOptionValue("--interval", from: args, index: &index) {
+    switch readOptionValue("--interval", from: args, index: &index, allowNegativeNumber: true) {
     case .success(let raw):
       guard let parsed = Int(raw), parsed > 0 else {
         return .invalidValue(option: "--interval", value: raw)
@@ -266,11 +300,23 @@ public enum CLIRouter {
     guard let requiredAction = options.action else {
       return .failure(.missingRequiredOption("--action"))
     }
-    if requiredAction == .retriggerUntracked, options.targetPath == nil {
+    let acceptsPath = requiredAction == .retriggerUntracked || requiredAction == .evictUploaded
+    if acceptsPath, options.targetPath == nil {
       return .failure(.missingRequiredOption("--path"))
+    }
+    if !acceptsPath, options.targetPath != nil {
+      return .failure(.unsupportedOption(option: "--path", forAction: requiredAction.rawValue))
     }
     if requiredAction == .restartProvider, options.providerID == nil {
       return .failure(.missingRequiredOption("--provider"))
+    }
+    if requiredAction != .restartProvider, options.providerID != nil {
+      return .failure(.unsupportedOption(option: "--provider", forAction: requiredAction.rawValue))
+    }
+    if requiredAction != .retriggerUntracked, options.keepStaging {
+      return .failure(
+        .unsupportedOption(option: "--keep-staging", forAction: requiredAction.rawValue)
+      )
     }
     let request = RepairRequest(
       action: requiredAction,
@@ -285,14 +331,16 @@ public enum CLIRouter {
   private static func readOptionValue(
     _ option: String,
     from args: [String],
-    index: inout Int
+    index: inout Int,
+    allowNegativeNumber: Bool = false
   ) -> Result<String, CLIParseError> {
     let nextIndex = index + 1
     guard nextIndex < args.count else {
       return .failure(.missingValue(option))
     }
     let value = args[nextIndex]
-    guard !value.isEmpty, !value.hasPrefix("-") else {
+    let isValidToken = !value.hasPrefix("-") || (allowNegativeNumber && Int(value) != nil)
+    guard !value.isEmpty, isValidToken else {
       return .failure(.missingValue(option))
     }
     guard !value.contains("\0") else {

@@ -79,15 +79,18 @@ public struct ProblemRow: View {
   private let time: String?
   private let help: String?
   private let path: String?
+  private let onOpen: (@MainActor () -> Void)?
   private let control: AcknowledgeControl
   private let actions: [RowAction]
 
   /// A row for `name` lit `light`, with its reason `detail` and an optional `time`, opening
-  /// `path` on a click, with the button `control` asks for and its own `actions`, each title
-  /// used once. `help` adds to the tooltip, which always holds the whole reason.
+  /// `onOpen` (or `path` when `onOpen` is nil) on a click, with the button `control` asks for
+  /// and its own `actions`, each title used once. `help` adds to the tooltip, which always
+  /// holds the whole reason.
   public init(
     light: Light, name: String, detail: String, time: String? = nil, help: String? = nil,
-    path: String? = nil, control: AcknowledgeControl = .none, actions: [RowAction] = []
+    path: String? = nil, onOpen: (@MainActor () -> Void)? = nil,
+    control: AcknowledgeControl = .none, actions: [RowAction] = []
   ) {
     self.light = light
     self.name = name
@@ -95,8 +98,16 @@ public struct ProblemRow: View {
     self.time = time
     self.help = help
     self.path = path
+    self.onOpen = onOpen
     self.control = control
     self.actions = actions
+  }
+
+  /// What a click on the row's text runs: `onOpen` when given, otherwise opening `path`.
+  private var openAction: (@MainActor () -> Void)? {
+    if let onOpen { return onOpen }
+    guard let path else { return nil }
+    return { MenuActions.open(path) }
   }
 
   public var body: some View {
@@ -107,7 +118,7 @@ public struct ProblemRow: View {
       }
     } else {
       withIconColumn {
-        OpensPage(path: path) {
+        OpensPage(onOpen: openAction) {
           HealthRow(light: light, name: name, detail: detail, time: time, help: help)
         }
       }
@@ -143,7 +154,7 @@ public struct ProblemRow: View {
   /// The light, the name, and the time, set as `HealthRow` sets them. The name takes the room
   /// of the detail, which is on the next line.
   private var firstLine: some View {
-    OpensPage(path: path) {
+    OpensPage(onOpen: openAction) {
       HStack(spacing: LeadingColumn.spacing) {
         LightDot(light: light).frame(width: LeadingColumn.width)
         Text(verbatim: name).lineLimit(1).truncationMode(.tail)
@@ -182,7 +193,7 @@ public struct ProblemRow: View {
   /// The reason, a second target for the row's click. VoiceOver reads it with the first line,
   /// so it is not a second stop there.
   private var reason: some View {
-    OpensPage(path: path) {
+    OpensPage(onOpen: openAction) {
       Text(verbatim: detail).foregroundStyle(.secondary).multilineTextAlignment(.leading)
         .lineLimit(Self.reasonLines).truncationMode(.tail)
     }

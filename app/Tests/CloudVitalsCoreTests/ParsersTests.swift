@@ -88,14 +88,12 @@ import Testing
   #expect(summary.domains[0].extensionPID == 4812)
   #expect(summary.domains[0].fsEventUUID == "11111111-2222-3333-4444-555555555555")
   #expect(summary.domains[0].fsEventStreamID == 987_654_321)
-
   #expect(summary.domains[1].id == "com.example.box.fpext")
   #expect(summary.domains[1].displayName == "Example Box")
   #expect(summary.domains[1].mountPath == "")
   #expect(summary.domains[1].extensionPID == nil)
   #expect(summary.domains[1].fsEventUUID == "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")
   #expect(summary.domains[1].fsEventStreamID == nil)
-
   #expect(
     summary.transferProgress
       == TransferProgress(
@@ -104,11 +102,15 @@ import Testing
         activeJobCount: 2
       )
   )
+  let driveID = "com.example.drive.fpext"
   #expect(
     summary.stuckRetries == [
-      StuckRetryItem(identifier: "item-200", reason: "excludedFromSync", nextRetry: "never"),
-      StuckRetryItem(identifier: "item-201", reason: "itemNotFound", nextRetry: "never"),
-      StuckRetryItem(identifier: "item-202", reason: "retryDeferred", nextRetry: "never"),
+      StuckRetryItem(
+        identifier: "item-200", reason: "excludedFromSync", nextRetry: "never", domainID: driveID),
+      StuckRetryItem(
+        identifier: "item-201", reason: "itemNotFound", nextRetry: "never", domainID: driveID),
+      StuckRetryItem(
+        identifier: "item-202", reason: "retryDeferred", nextRetry: "never", domainID: driveID),
     ]
   )
 }
@@ -137,9 +139,45 @@ import Testing
     summary.transferProgress
       == TransferProgress(completedBytes: 0, totalBytes: 0, activeJobCount: 1)
   )
+  let expectedStuck = StuckRetryItem(
+    identifier: "bare-item",
+    reason: "excludedFromSync",
+    nextRetry: "unknown",
+    domainID: "com.example.solo"
+  )
+  #expect(summary.stuckRetries == [expectedStuck])
+}
+
+@Test func parseDumpSummaryIgnoresHistoricalExpiredItemNotFound() {
+  let sample = """
+    ==== com.example.drive.fpext (Example Drive) ====
+      item:item-old expired:'1798265244 (-15h53min)' error:itemNotFound
+      item:item-live-missing error:itemNotFound
+      item:item-expired-never expired:'1798265244 (-15h53min)' error:itemNotFound next:'never'
+      item:item-expired-excluded expired:'1798265244 (-15h53min)' error:excludedFromSync
+    """
+
+  let summary = FileProviderParsers.parseDumpSummary(sample)
   #expect(
     summary.stuckRetries == [
-      StuckRetryItem(identifier: "bare-item", reason: "excludedFromSync", nextRetry: "unknown")
+      StuckRetryItem(
+        identifier: "item-live-missing",
+        reason: "itemNotFound",
+        nextRetry: "unknown",
+        domainID: "com.example.drive.fpext"
+      ),
+      StuckRetryItem(
+        identifier: "item-expired-never",
+        reason: "itemNotFound",
+        nextRetry: "never",
+        domainID: "com.example.drive.fpext"
+      ),
+      StuckRetryItem(
+        identifier: "item-expired-excluded",
+        reason: "excludedFromSync",
+        nextRetry: "unknown",
+        domainID: "com.example.drive.fpext"
+      ),
     ]
   )
 }

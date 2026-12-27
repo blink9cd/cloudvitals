@@ -14,7 +14,7 @@ and executes verified, read-only-by-default repairs.
     aggregator, repair planner/executor, and named-option CLI router.
   - `CloudVitalsLive`: macOS host seams (`Process`, `URLResourceKey`, `clonefile`, and
     provider adapters for Google Drive, OneDrive, and Dropbox).
-  - `cloudvitals`: standalone CLI binary (`domains`, `doctor`, `status`, `fix`).
+  - `cloudvitals`: standalone CLI binary (`domains`, `doctor`, `status`, `lint`, `fix`).
   - `cloudvitals-menubar`: SwiftUI menu-bar tray and 3-tab diagnostic window packaged into
     `CloudVitals.app`.
 - **`cloudvitals.py`**: installer, bundler, and status wrapper reusing
@@ -50,13 +50,19 @@ cloudvitals doctor --path "$HOME/Library/CloudStorage/ExampleDrive" --json
 cloudvitals status --path "$HOME/Library/CloudStorage/ExampleDrive/Archive"
 cloudvitals status --path "$HOME/Library/CloudStorage/ExampleDrive/Archive" --watch --interval 10
 
+# Scan a folder for sync-blocking filenames and paths (exits 0 if clean, 1 if blockers found)
+cloudvitals lint --path "$HOME/Library/CloudStorage/ExampleDrive/Archive"
+cloudvitals lint --path "$HOME/Library/CloudStorage/ExampleDrive/Archive" --json
+
 # Preview a repair plan (read-only by default unless --yes is passed)
 cloudvitals fix --action bounce-fileprovider
 cloudvitals fix --action retrigger-untracked --path "$HOME/Library/CloudStorage/ExampleDrive/Archive"
+cloudvitals fix --action evict-uploaded --path "$HOME/Library/CloudStorage/ExampleDrive/Archive"
 
 # Execute a repair with post-condition verification
 cloudvitals fix --action bounce-fileprovider --yes
-cloudvitals fix --action restart-provider --provider com.example.drive.fpext --yes
+cloudvitals fix --action evict-uploaded --path "$HOME/Library/CloudStorage/ExampleDrive/Archive" --yes
+cloudvitals fix --action restart-provider --provider google-drive --yes
 ```
 
 ### `cloudvitals` Subcommands and Exit Codes
@@ -64,9 +70,10 @@ cloudvitals fix --action restart-provider --provider com.example.drive.fpext --y
 | Command | Required Options | Optional Flags | Behavior |
 | --- | --- | --- | --- |
 | `domains` | (none) | `--json` | Lists discovered FileProvider domains and active extension PIDs. |
-| `doctor` | (none) | `--path DIR`, `--provider ID`, `--json` | Runs read-only diagnostics (stale FSEvents, snapshot drift, stuck retries, CPU watchdog, disabled extensions, and Google Drive sync logs). |
-| `status` | `--path DIR` | `--watch`, `--interval N` (default `5`), `--json` | Aggregates uploaded, uploading, untracked, excluded, and error counts plus local disk vs. cloud-only size breakdowns per subfolder. |
-| `fix` | `--action NAME` (`--path` for `retrigger-untracked`; `--provider` for `restart-provider`) | `--dry-run`, `--yes`, `--keep-staging`, `--json` | Previews a repair plan by default; executes and verifies post-conditions only with `--yes`. |
+| `doctor` | (none) | `--path DIR`, `--provider ID`, `--json` | Runs read-only diagnostics (stale FSEvents, snapshot drift, stuck retries, CPU watchdog, disabled extensions, recent `com.apple.FileProvider` unified log errors, and Google Drive sync logs). |
+| `status` | `--path DIR` | `--watch`, `--interval N` (default `5`), `--json` | Aggregates uploaded, uploading, untracked, excluded, error, and sync-blocker counts plus local disk vs. cloud-only size breakdowns per subfolder. |
+| `lint` | `--path DIR` | `--json` | Scans for sync-blocking filenames and paths (illegal characters, trailing spaces or dots, path length limits, and stray `._*` AppleDouble files). Exits `0` when clean and `1` when blockers are found. |
+| `fix` | `--action NAME` (`--path` for `retrigger-untracked` and `evict-uploaded`; `--provider` for `restart-provider`) | `--dry-run`, `--yes`, `--keep-staging`, `--json` | Previews a repair plan by default; executes and verifies post-conditions only with `--yes`. |
 
 | Exit Code | Meaning |
 | --- | --- |
@@ -74,21 +81,23 @@ cloudvitals fix --action restart-provider --provider com.example.drive.fpext --y
 | `1` | Diagnostic findings detected or repair/runtime failure. |
 | `2` | Usage error (missing/unknown option or positional argument) or unmet prerequisite. |
 
-## `CloudVitals.app` Menu-Bar Tray and Diagnostic Window
+## `CloudVitals.app` Dock App, Optional Menu-Bar Icon, and Diagnostic Window
 
-`CloudVitals.app` renders the monochrome cloud + ECG template icon with a live status dot
-(`green` healthy, `blue` syncing, `amber` warning, `red` error). Clicking the tray icon
-opens a concise popover built on `menubar_kit/swift` with overall health, active
-problems, Start-at-login toggle, and a button to open the on-demand 3-tab diagnostic
-window:
+`CloudVitals.app` runs as a normal macOS Dock app with a 3-tab diagnostic window and an
+optional menu-bar tray icon (toggle **Menu-Bar Icon** in the Diagnostics window toolbar, or
+pass `--window` on launch). When enabled, the menu-bar icon renders the monochrome cloud +
+ECG template icon with a live status dot (`green` healthy, `blue` syncing, `amber` warning,
+`red` error), and clicking it opens a concise popover built on `menubar_kit/swift`
+with overall health, active problems, Start-at-login toggle, and a button to open the 3-tab
+diagnostic window:
 
 1. **Health**: live findings (including CPU watchdog alerts, disabled extension detection,
-   and provider log diagnostics), `fseventsd` vs. `fileproviderd` uptime comparison, and
-   transfer progress.
+   recent `com.apple.FileProvider` unified log errors, and provider log diagnostics),
+   `fseventsd` vs. `fileproviderd` uptime comparison, and transfer progress.
 2. **Folder Monitor**: per-subfolder upload breakdown, local disk vs. cloud-only footprint,
-   and sample untracked or error paths.
+   sync-blocking filename alerts, and sample untracked or error paths.
 3. **Guided Repair**: dry-run preview sheet requiring explicit confirmation before running
-   any repair action.
+   any repair action, including **Evict Uploaded Files** for verified-uploaded files.
 
 ## Installer CLI (`cloudvitals.py`)
 

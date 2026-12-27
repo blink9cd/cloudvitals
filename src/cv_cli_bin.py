@@ -17,6 +17,7 @@ from typing import Final
 
 import app_bundle
 import app_host
+import app_install
 import atomic_write
 import mk_bundle
 import mk_layout
@@ -26,6 +27,8 @@ import mk_status
 CLI_BIN_MODE: Final = 0o755
 #: Default user-local bin directory relative to home (`~/.local/bin`).
 _DEFAULT_BIN_PARTS: Final = (".local", "bin")
+#: Bare tilde standing for the host's home directory.
+_HOME_TILDE: Final = "~"
 #: Leading home prefix expanded against the host's home directory.
 _HOME_PREFIX: Final = "~/"
 
@@ -43,6 +46,8 @@ def resolve_cli_bin_dir(raw: Path | None, home: Path) -> Path:
     if raw is None:
         return default_cli_bin_dir(home)
     text = str(raw)
+    if text == _HOME_TILDE:
+        return home
     if text.startswith(_HOME_PREFIX):
         return home / text.removeprefix(_HOME_PREFIX)
     if not raw.is_absolute():
@@ -81,7 +86,8 @@ def build_cli_binary(
     """Build the release `cloudvitals` CLI product into SwiftPM's scratch folder."""
     cli_name = layout.extras["cli_executable"]
     scratch = mk_bundle.scratch_path(host, layout, package)
-    scratch.mkdir(parents=True, exist_ok=True)
+    for folder in (scratch.parent.parent, scratch.parent, scratch):
+        app_install.make_private(folder)
     common = [
         "swift",
         "build",
@@ -123,12 +129,14 @@ def install_cli_binary(
     layout: mk_layout.Layout,
     package: Path,
     cli_bin_dir: Path,
+    *,
+    built: Path | None = None,
 ) -> Path:
-    """Build and atomically install the CLI binary (mode 0755) into `cli_bin_dir`."""
-    built = build_cli_binary(host, layout, package)
+    """Build (unless `built` is provided) and atomically install the CLI binary (mode 0755)."""
+    source = build_cli_binary(host, layout, package) if built is None else built
     cli_bin_dir.mkdir(parents=True, exist_ok=True)
     dest = cli_binary_path(cli_bin_dir, layout)
-    atomic_write.replace_bytes(dest, built.read_bytes(), mode=CLI_BIN_MODE)
+    atomic_write.replace_bytes(dest, source.read_bytes(), mode=CLI_BIN_MODE)
     print(
         f"installed {layout.extras['cli_executable']} CLI at {dest}",
         file=host.out,
@@ -155,7 +163,7 @@ def remove_cli_binary(
 def check_cli_binary(cli_bin_dir: Path, layout: mk_layout.Layout) -> Checked:
     """Check whether the CLI binary is installed and executable in `cli_bin_dir`."""
     dest = cli_binary_path(cli_bin_dir, layout)
-    if dest.is_file() and os.access(dest, os.X_OK):
+    if not dest.is_symlink() and dest.is_file() and os.access(dest, os.X_OK):
         return [("cli", f"installed ({dest})")], []
     return [("cli", f"not installed ({dest})")], [
         mk_status.Reason(

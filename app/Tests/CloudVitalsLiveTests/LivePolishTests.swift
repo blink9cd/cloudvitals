@@ -14,7 +14,7 @@ struct LivePolishTests {
     )
     let inspector = LiveProcessInspector(runner: recorder)
     let snapshots = try inspector.listProcesses()
-    #expect(recorder.lastArguments() == ["-eo", "pid,pcpu,pmem,etime,comm"])
+    #expect(recorder.lastArguments() == ["-eo", "pid,uid,pcpu,pmem,etime,comm"])
     #expect(snapshots.count == 1)
     #expect(snapshots[0].cpuPercent == 120.5)
     #expect(snapshots[0].memoryPercent == 2.1)

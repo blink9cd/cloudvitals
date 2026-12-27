@@ -1,5 +1,4 @@
 // Observable state bridging CloudVitalsService to the menu-bar popover and diagnostic window.
-import AppKit
 import CloudVitalsCore
 import CloudVitalsLive
 import Foundation
@@ -13,6 +12,9 @@ import ServiceManagement
 final class CloudVitalsViewModel {
   private static let refreshIntervalSeconds: UInt64 = 60
   private static let defaultsKey = "cloudvitals.acknowledgedProblems"
+  private static let showMenuBarIconKey = "cloudvitals.showMenuBarIcon"
+  private static let launchAgentRelativePath =
+    "Library/LaunchAgents/local.cloudvitals.menubar.plist"
 
   /// Latest read-only diagnostic report from `CloudVitalsService.runDoctor`.
   var report: DiagnosticReport?
@@ -46,17 +48,36 @@ final class CloudVitalsViewModel {
   var repairError: String?
   /// Whether `retrigger-untracked` should preserve its staging folder after verification.
   var keepStaging = false
+  /// Currently selected provider identifier for the Guided Repair `Restart Provider` action.
+  var selectedProviderID: String { didSet { hasAutoSelectedProvider = true } }
 
   /// Current `SMAppService.mainApp` login item registration state.
   var startAtLogin: Bool
+  /// Whether app startup is already managed by the user's LaunchAgent plist.
+  var isManagedByLaunchAgent: Bool
   /// Whether a login item toggle operation is in progress.
   var isUpdatingLoginItem = false
   /// Error description from toggling Start at Login, if any.
   var loginItemError: String?
 
+  /// Whether the menu-bar tray icon is shown (`false` keeps the app Dock-only).
+  var showMenuBarIcon: Bool {
+    didSet {
+      guard oldValue != showMenuBarIcon else { return }
+      UserDefaults.standard.set(showMenuBarIcon, forKey: Self.showMenuBarIconKey)
+      if !showMenuBarIcon {
+        requestDiagnosticsWindow()
+      }
+    }
+  }
+
+  /// Callback invoked to open or focus the single Diagnostics window.
+  var onRequestDiagnosticsWindow: (() -> Void)?
+
   private let service: CloudVitalsService
   private let acknowledgmentStore: any AcknowledgmentStore
   private var pollingTask: Task<Void, Never>?
+  private var hasAutoSelectedProvider = false
 
   /// Creates a view model backed by `service` and `acknowledgmentStore`.
   init(
@@ -70,8 +91,17 @@ final class CloudVitalsViewModel {
     self.acknowledgmentStore = store
     self.acknowledgments = store.load()
     self.selectedFolderPath = service.fileSystem.cloudStorageRoot
+    self.selectedProviderID = service.adapters.first?.providerID ?? "google-drive"
     self.startAtLogin = SMAppService.mainApp.status == .enabled
+    self.isManagedByLaunchAgent = Self.launchAgentExists(in: service.fileSystem)
+    let persistedShowMenuBar =
+      UserDefaults.standard.object(forKey: Self.showMenuBarIconKey) as? Bool ?? true
+    let launchWindowMode = CommandLine.arguments.contains("--window")
+    self.showMenuBarIcon = launchWindowMode ? false : persistedShowMenuBar
   }
+
+  /// Opens or focuses the single Diagnostics window via the app delegate callback.
+  func requestDiagnosticsWindow() { onRequestDiagnosticsWindow?() }
 
   /// Active and acknowledged diagnostic findings split via `MenubarKitCore.ProblemSplit`.
   var problemSplit: ProblemSplit<DiagnosticFinding> {
@@ -80,28 +110,39 @@ final class CloudVitalsViewModel {
 
   /// Effective menu-bar indicator light (`red`, `amber`, `blue`, `green`, or `waiting`).
   var light: Light {
-    if problemSplit.count > 0 {
-      return problemSplit.worst ?? .unknown
-    }
-    if let report {
-      return report.light
-    }
-    return .waiting
+    if problemSplit.count > 0 { return problemSplit.worst ?? .unknown }
+    return report?.light ?? .waiting
   }
 
   /// Discovered CloudStorage domains from the latest report.
-  var domains: [DomainInfo] {
-    report?.domains ?? []
-  }
+  var domains: [DomainInfo] { report?.domains ?? [] }
 
   /// Live FileProvider byte transfer progress, if active.
-  var transferProgress: TransferProgress? {
-    report?.transferProgress
+  var transferProgress: TransferProgress? { report?.transferProgress }
+
+  /// Live FileProvider byte transfer progress scoped to a specific domain identifier.
+  func transferProgress(for domainID: String) -> TransferProgress? {
+    report?.domainTransferProgress[domainID]
+  }
+
+  /// Registered cloud providers available for Guided Repair `Restart Provider`.
+  var availableProviders: [(id: String, name: String)] {
+    service.adapters.map { (id: $0.providerID, name: $0.displayName) }
   }
 
   /// Default provider identifier for `restart-provider` actions.
-  var defaultProviderID: String {
-    service.adapters.first?.providerID ?? "google-drive"
+  var defaultProviderID: String { service.adapters.first?.providerID ?? "google-drive" }
+
+  /// Infers a registered provider identifier matching a diagnostic finding, if any.
+  func inferredProviderID(for finding: DiagnosticFinding) -> String? {
+    let candidates = [finding.domainID, finding.cliCommand, finding.id, finding.title]
+      .compactMap { $0 }
+    for candidate in candidates {
+      if let matched = matchProviderID(in: candidate) {
+        return matched
+      }
+    }
+    return nil
   }
 
   /// Human-readable timestamp of the last completed diagnostic check.
@@ -115,7 +156,8 @@ final class CloudVitalsViewModel {
     guard pollingTask == nil else { return }
     pollingTask = Task { [weak self] in
       repeat {
-        await self?.performDoctorRefresh()
+        guard let self else { break }
+        await self.performDoctorRefresh()
       } while (try? await Task.sleep(for: .seconds(Self.refreshIntervalSeconds))) != nil
     }
   }
@@ -137,11 +179,11 @@ final class CloudVitalsViewModel {
 
   /// Launches an asynchronous scan of `path` (or `selectedFolderPath` when `nil`).
   func inspectFolder(path: String? = nil) {
+    guard !isInspectingFolder else { return }
     if let path {
       selectedFolderPath = path
     }
     let targetPath = selectedFolderPath
-    guard !isInspectingFolder else { return }
     isInspectingFolder = true
     folderError = nil
     let activeService = service
@@ -152,6 +194,7 @@ final class CloudVitalsViewModel {
         }.value
         self.folderReport = result
       } catch {
+        self.folderReport = nil
         self.folderError = error.localizedDescription
       }
       self.isInspectingFolder = false
@@ -233,17 +276,12 @@ final class CloudVitalsViewModel {
       current.undo(id)
     }
   }
+}
 
-  /// Copies `text` to the system pasteboard.
-  func copyToPasteboard(_ text: String) {
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-    pasteboard.setString(text, forType: .string)
-  }
-
+extension CloudVitalsViewModel {
   /// Toggles the macOS login item registration via `SMAppService.mainApp`.
   func toggleStartAtLogin() {
-    guard !isUpdatingLoginItem else { return }
+    guard !isManagedByLaunchAgent, !isUpdatingLoginItem else { return }
     isUpdatingLoginItem = true
     loginItemError = nil
     let desiredState = !startAtLogin
@@ -263,6 +301,7 @@ final class CloudVitalsViewModel {
 
   private func syncLoginItemStatus() {
     startAtLogin = SMAppService.mainApp.status == .enabled
+    isManagedByLaunchAgent = Self.launchAgentExists(in: service.fileSystem)
   }
 
   private func performDoctorRefresh() async {
@@ -276,13 +315,69 @@ final class CloudVitalsViewModel {
       }.value
       self.report = freshReport
       self.lastCheckedAt = Date()
-      let shownProblems = freshReport.findings.compactMap(\.problem)
-      self.acknowledgmentStore.update(&self.acknowledgments) { current in
-        current.reconcile(shown: shownProblems, readable: true, absent: .recovered)
+      applyDiscoveredDefaults(from: freshReport)
+      if freshReport.degradedProbes.isEmpty {
+        let shownProblems = freshReport.findings.compactMap(\.problem)
+        self.acknowledgmentStore.update(&self.acknowledgments) { current in
+          current.reconcile(shown: shownProblems, readable: true, absent: .recovered)
+        }
       }
     } catch {
       self.refreshError = error.localizedDescription
     }
     self.isRefreshing = false
+  }
+
+  private func applyDiscoveredDefaults(from report: DiagnosticReport) {
+    if selectedFolderPath == service.fileSystem.cloudStorageRoot,
+      let firstMount = report.domains.first(where: {
+        !$0.mountPath.isEmpty && !$0.mountPath.hasPrefix("<FPFS>")
+      })?.mountPath
+    {
+      selectedFolderPath = firstMount
+    }
+    if !hasAutoSelectedProvider,
+      let firstDomain = report.domains.first,
+      let inferred = matchProviderID(in: firstDomain)
+    {
+      selectedProviderID = inferred
+      hasAutoSelectedProvider = true
+    }
+  }
+
+  private func matchProviderID(in domain: DomainInfo) -> String? {
+    for candidate in [domain.id, domain.displayName, domain.mountPath] {
+      if let matched = matchProviderID(in: candidate) {
+        return matched
+      }
+    }
+    return nil
+  }
+
+  private func matchProviderID(in text: String) -> String? {
+    let lower = text.lowercased()
+    for adapter in service.adapters {
+      let idLower = adapter.providerID.lowercased()
+      let displayLower = adapter.displayName.lowercased()
+      let compactDisplay = displayLower.replacingOccurrences(of: " ", with: "")
+      let extLower = adapter.extensionProcessName.lowercased()
+      var needles = [idLower, displayLower, compactDisplay, extLower]
+      if idLower == "google-drive" {
+        needles.append("drivefs")
+      } else if idLower == "dropbox" {
+        needles.append("getdropbox")
+      }
+      if needles.contains(where: { !($0.isEmpty) && lower.contains($0) }) {
+        return adapter.providerID
+      }
+    }
+    return nil
+  }
+
+  private static func launchAgentExists(in fileSystem: any FileSystemScanning) -> Bool {
+    let plistPath = URL(fileURLWithPath: fileSystem.homeDirectory)
+      .appendingPathComponent(launchAgentRelativePath)
+      .standardizedFileURL.path
+    return fileSystem.fileExists(at: plistPath)
   }
 }

@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "bundle_id": "local.cloudvitals.menubar",
   "launchd_label": "local.cloudvitals.menubar",
   "display_name": "CloudVitals",

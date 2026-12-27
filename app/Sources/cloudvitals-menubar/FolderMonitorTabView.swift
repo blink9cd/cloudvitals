@@ -7,9 +7,17 @@ import SwiftUI
 struct FolderMonitorTabView: View {
   let viewModel: CloudVitalsViewModel
 
+  private static let maxDisplayedBlockers = 50
+  private static let metricGridColumns = Array(
+    repeating: GridItem(.flexible(), spacing: 10),
+    count: 4
+  )
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 10) {
+        Image(systemName: "folder")
+          .foregroundStyle(.secondary)
         Text(verbatim: viewModel.selectedFolderPath)
           .font(.callout.monospaced())
           .lineLimit(1)
@@ -18,12 +26,16 @@ struct FolderMonitorTabView: View {
         Button("Choose Folder...") {
           pickFolder()
         }
+        .disabled(viewModel.isInspectingFolder)
         Button(viewModel.isInspectingFolder ? "Scanning..." : "Scan") {
           viewModel.inspectFolder()
         }
         .buttonStyle(.borderedProminent)
         .disabled(viewModel.isInspectingFolder)
       }
+      .padding(10)
+      .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+
       if let folderError = viewModel.folderError {
         Text(verbatim: folderError)
           .font(.caption)
@@ -37,14 +49,17 @@ struct FolderMonitorTabView: View {
           systemImage: "folder.badge.questionmark",
           description: Text("Select a folder under ~/Library/CloudStorage and click Scan.")
         )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
+    .padding(20)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
   private func folderSummaryContent(_ report: FolderSyncReport) -> some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 14) {
+        LazyVGrid(columns: Self.metricGridColumns, spacing: 10) {
           MetricTile(
             label: "Total",
             value: "\(report.totalFiles)",
@@ -68,6 +83,11 @@ struct FolderMonitorTabView: View {
             subtitle: formatBytes(report.untrackedBytes)
           )
           MetricTile(label: "Errors", value: "\(report.errorCount)", subtitle: "Upload errors")
+          MetricTile(
+            label: "Blockers",
+            value: "\(report.syncBlockers.count)",
+            subtitle: "Filename lint"
+          )
         }
         Text(verbatim: "Subfolders (\(report.subfolders.count))")
           .font(.subheadline.weight(.semibold))
@@ -75,6 +95,7 @@ struct FolderMonitorTabView: View {
           subfolderRow(subfolder)
           Divider()
         }
+        syncBlockersSection(report.syncBlockers)
         samplePathsSection(title: "Sample Untracked Paths", paths: report.sampleUntrackedPaths)
         samplePathsSection(title: "Sample Errored Paths", paths: report.sampleErrorPaths)
       }
@@ -82,28 +103,60 @@ struct FolderMonitorTabView: View {
   }
 
   private func subfolderRow(_ subfolder: SubfolderSummary) -> some View {
-    HStack(spacing: 8) {
-      Text(verbatim: subfolder.name)
-        .font(.callout.weight(.medium))
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      Text(verbatim: "Up: \(subfolder.uploadedCount)")
-        .foregroundStyle(.secondary)
-      Text(verbatim: "Active: \(subfolder.uploadingCount)")
-        .foregroundStyle(.blue)
-      Text(verbatim: "Untracked: \(subfolder.untrackedCount)")
-        .foregroundStyle(subfolder.untrackedCount > 0 ? .orange : .secondary)
-      Text(verbatim: "Err: \(subfolder.errorCount)")
-        .foregroundStyle(subfolder.errorCount > 0 ? .red : .secondary)
-      Text(verbatim: "Disk: \(formatBytes(subfolder.allocatedBytes))")
-        .foregroundStyle(.secondary)
-      Text(verbatim: "Cloud: \(formatBytes(subfolder.cloudOnlyBytes))")
-        .foregroundStyle(.secondary)
-      Text(verbatim: formatBytes(subfolder.totalBytes))
-        .frame(width: 72, alignment: .trailing)
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        Text(verbatim: subfolder.name)
+          .font(.callout.weight(.medium))
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Text(verbatim: formatBytes(subfolder.totalBytes))
+          .font(.callout.weight(.medium).monospacedDigit())
+      }
+      HStack(spacing: 12) {
+        Text(verbatim: "Up: \(subfolder.uploadedCount)")
+          .foregroundStyle(.secondary)
+        Text(verbatim: "Active: \(subfolder.uploadingCount)")
+          .foregroundStyle(subfolder.uploadingCount > 0 ? .blue : .secondary)
+        Text(verbatim: "Untracked: \(subfolder.untrackedCount)")
+          .foregroundStyle(subfolder.untrackedCount > 0 ? .orange : .secondary)
+        Text(verbatim: "Err: \(subfolder.errorCount)")
+          .foregroundStyle(subfolder.errorCount > 0 ? .red : .secondary)
+        Spacer()
+        Text(verbatim: "Disk: \(formatBytes(subfolder.allocatedBytes))")
+          .foregroundStyle(.secondary)
+        Text(verbatim: "Cloud: \(formatBytes(subfolder.cloudOnlyBytes))")
+          .foregroundStyle(.secondary)
+      }
+      .font(.caption.monospacedDigit())
     }
-    .font(.caption.monospacedDigit())
-    .padding(.vertical, 3)
+    .padding(.vertical, 4)
+  }
+
+  @ViewBuilder
+  private func syncBlockersSection(_ blockers: [SyncBlocker]) -> some View {
+    if !blockers.isEmpty {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(verbatim: "Sync-Blocking Filenames (\(blockers.count))")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.orange)
+        ForEach(blockers.prefix(Self.maxDisplayedBlockers)) { blocker in
+          Text(verbatim: "[\(blocker.kind.rawValue)] \(blocker.relativePath): \(blocker.detail)")
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        if blockers.count > Self.maxDisplayedBlockers {
+          Text(
+            verbatim:
+              "Showing first \(Self.maxDisplayedBlockers) of \(blockers.count) items"
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .padding(.top, 2)
+        }
+      }
+    }
   }
 
   @ViewBuilder

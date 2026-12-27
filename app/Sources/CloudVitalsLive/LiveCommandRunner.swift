@@ -3,14 +3,22 @@ import Darwin
 import Foundation
 import os
 
-/// Runs external macOS executables with a mandatory per-call timeout watchdog.
+/// Runs external macOS executables with a mandatory per-call timeout watchdog and bounded output.
 public struct LiveCommandRunner: ProcessRunning {
   private static let gracePeriodSeconds: Double = 0.5
   private static let minimumTimeoutSeconds: Double = 0.01
   private static let fallbackTimeoutSeconds: Double = 30.0
+  /// Default per-stream capture limit (16 MiB) preventing unbounded memory growth.
+  public static let defaultMaxOutputBytes: Int = 16 * 1024 * 1024
+  private static let readChunkSize: Int = 64 * 1024
+  private static let truncationNotice = Data("\n[output truncated]".utf8)
+
+  private let maxOutputBytes: Int
 
   /// Creates a live command runner backed by `Foundation.Process`.
-  public init() {}
+  public init(maxOutputBytes: Int = defaultMaxOutputBytes) {
+    self.maxOutputBytes = max(64, maxOutputBytes)
+  }
 
   /// Runs `executable` with `arguments`, terminating it if it exceeds `timeoutSeconds`.
   public func run(
@@ -73,11 +81,37 @@ public struct LiveCommandRunner: ProcessRunning {
     group: DispatchGroup
   ) {
     let handle = pipe.fileHandleForReading
+    let limit = maxOutputBytes
     group.enter()
     DispatchQueue.global(qos: .userInitiated).async {
-      let data = handle.readDataToEndOfFile()
-      box.withLock { $0 = data }
-      group.leave()
+      defer {
+        try? handle.close()
+        group.leave()
+      }
+      var truncated = false
+      var buffer = [UInt8](repeating: 0, count: Self.readChunkSize)
+      let fileDescriptor = handle.fileDescriptor
+      while true {
+        let bytesRead = Darwin.read(fileDescriptor, &buffer, buffer.count)
+        if bytesRead <= 0 {
+          if bytesRead < 0 && errno == EINTR { continue }
+          break
+        }
+        let chunk = Array(buffer[0..<bytesRead])
+        let didTruncate = box.withLock { data -> Bool in
+          let remaining = limit - data.count
+          guard remaining > 0 else { return true }
+          let toAppend = min(remaining, chunk.count)
+          data.append(contentsOf: chunk[0..<toAppend])
+          return chunk.count > remaining
+        }
+        if didTruncate {
+          truncated = true
+        }
+      }
+      if truncated {
+        box.withLock { $0.append(Self.truncationNotice) }
+      }
     }
   }
 
@@ -89,12 +123,23 @@ public struct LiveCommandRunner: ProcessRunning {
     if semaphore.wait(timeout: .now() + timeoutSeconds) == .success {
       return false
     }
-    process.terminate()
+    let pid = process.processIdentifier
+    if process.isRunning {
+      process.terminate()
+    }
+    // Foundation.Process does not place the child in a new process group (setpgid), so
+    // getpgid(pid) == pid only holds if the child created its own group; otherwise we signal
+    // only the direct child PID so we never signal CloudVitals's own process group.
+    if pid > 0 && Darwin.getpgid(pid) == pid {
+      _ = Darwin.kill(-pid, SIGTERM)
+    }
     if semaphore.wait(timeout: .now() + Self.gracePeriodSeconds) == .timedOut,
       process.isRunning
     {
-      let pid = process.processIdentifier
       if pid > 0 {
+        if Darwin.getpgid(pid) == pid {
+          _ = Darwin.kill(-pid, SIGKILL)
+        }
         _ = Darwin.kill(pid, SIGKILL)
         _ = semaphore.wait(timeout: .now() + Self.gracePeriodSeconds)
       }

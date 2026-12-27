@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pure parsers for `fileproviderctl` (`check`, `dump`, and `evaluate`) command outputs.
+/// Pure parsers for `fileproviderctl` (`check`, `evaluate`), `pluginkit`, and unified log outputs.
 public enum FileProviderParsers {
   /// Parses `fileproviderctl check -P -v` stdout into a structured snapshot check result.
   public static func parseCheckOutput(_ output: String) -> SnapshotCheckResult {
@@ -49,27 +49,6 @@ public enum FileProviderParsers {
       untrackedShouldBePaths: untrackedShouldBe,
       succeeded: succeeded
     )
-  }
-
-  /// Parses `fileproviderctl dump -l` stdout into discovered domains, transfer progress, and stuck retries.
-  public static func parseDumpSummary(_ output: String) -> DumpSummary {
-    let lines = output.split(whereSeparator: \.isNewline)
-      .map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { !$0.isEmpty }
-    var state = DumpScanState()
-    var index = 0
-
-    while index < lines.count {
-      if let transition = parseDomainStart(in: lines, at: index) {
-        state.startDomain(transition.builder)
-        index += transition.consumedLines
-        continue
-      }
-      state.consumeBodyLine(lines[index])
-      index += 1
-    }
-
-    return state.build()
   }
 
   /// Parses `fileproviderctl evaluate` stdout into an `EvaluatedItem`, or `nil` when required fields are absent.
@@ -126,87 +105,39 @@ public enum FileProviderParsers {
 
     return statuses
   }
-}
 
-private struct DumpScanState {
-  var domains: [DomainInfo] = []
-  var current: DomainBuilder?
-  var completedBytes: Int64 = 0
-  var totalBytes: Int64 = 0
-  var sawProgress = false
-  var activeJobCount = 0
-  var stuckRetries: [StuckRetryItem] = []
+  /// Parses `log show --style compact` output for `com.apple.FileProvider` errors, keeping the
+  /// most recent `limit` distinct error groups in chronological order.
+  public static func parseUnifiedLogErrors(_ output: String, limit: Int = 20) -> [String] {
+    let effectiveLimit = max(0, limit)
+    guard effectiveLimit > 0 else { return [] }
+    let nonEmptyLines =
+      output
+      .split(whereSeparator: \.isNewline)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty && !$0.hasPrefix("Timestamp ") }
+    guard !nonEmptyLines.isEmpty else { return [] }
 
-  mutating func startDomain(_ builder: DomainBuilder) {
-    if let finished = current {
-      domains.append(finished.build())
-    }
-    current = builder
-  }
+    var seenKeys: Set<String> = []
+    var recentDistinctReversed: [String] = []
+    recentDistinctReversed.reserveCapacity(effectiveLimit)
 
-  mutating func consumeBodyLine(_ line: String) {
-    if var builder = current {
-      FileProviderParsers.updateDomainBuilder(&builder, from: line)
-      current = builder
+    for line in nonEmptyLines.reversed() {
+      let groupID = FileProviderLogParser.parseAndGroup([line])[0].id
+      if seenKeys.insert(groupID).inserted {
+        recentDistinctReversed.append(line)
+        if recentDistinctReversed.count >= effectiveLimit {
+          break
+        }
+      }
     }
-    if let progress = FileProviderParsers.parseCompletedBytes(line) {
-      completedBytes = progress.completed
-      totalBytes = progress.total
-      sawProgress = true
-    }
-    if line.contains("fs→fp:") || line.contains("fs->fp:") {
-      activeJobCount += 1
-    }
-    if let stuck = FileProviderParsers.parseStuckRetry(line) {
-      stuckRetries.append(stuck)
-    }
-  }
-
-  func build() -> DumpSummary {
-    var allDomains = domains
-    if let finished = current {
-      allDomains.append(finished.build())
-    }
-    let transferProgress: TransferProgress? =
-      (sawProgress || activeJobCount > 0)
-      ? TransferProgress(
-        completedBytes: completedBytes,
-        totalBytes: totalBytes,
-        activeJobCount: activeJobCount
-      )
-      : nil
-    return DumpSummary(
-      domains: allDomains,
-      transferProgress: transferProgress,
-      stuckRetries: stuckRetries
-    )
-  }
-}
-
-private struct DomainBuilder {
-  let id: String
-  var displayName: String
-  var mountPath: String = ""
-  var extensionPID: Int32?
-  var fsEventUUID: String?
-  var fsEventStreamID: UInt64?
-
-  func build() -> DomainInfo {
-    DomainInfo(
-      id: id,
-      displayName: displayName,
-      mountPath: mountPath,
-      extensionPID: extensionPID,
-      fsEventUUID: fsEventUUID,
-      fsEventStreamID: fsEventStreamID
-    )
+    return recentDistinctReversed.reversed()
   }
 }
 
 extension FileProviderParsers {
   fileprivate static func parseFailedCounts(_ line: String) -> (failed: Int, total: Int)? {
     guard let markerRange = line.range(of: "failed on ") else { return nil }
-    // `line` is trimmed of trailing whitespace, so at least one token follows "failed on ".
     let token = line[markerRange.upperBound...].split(separator: " ")[0]
     let parts = token.split(separator: "/")
     guard parts.count == 2, let failed = Int(parts[0]), let total = Int(parts[1]) else {
@@ -241,126 +172,6 @@ extension FileProviderParsers {
       return candidate.isEmpty ? nil : candidate
     }
     return nil
-  }
-
-  fileprivate static func parseDomainHeader(_ line: String) -> (id: String, displayName: String)? {
-    guard line.hasPrefix("===="), line.hasSuffix("====") else { return nil }
-    let inner = line.trimmingCharacters(in: CharacterSet(charactersIn: "= "))
-    guard !inner.isEmpty else { return nil }
-
-    if let openParen = inner.firstIndex(of: "("), let closeParen = inner.lastIndex(of: ")"),
-      openParen < closeParen
-    {
-      let id = inner[..<openParen].trimmingCharacters(in: .whitespaces)
-      let name = inner[inner.index(after: openParen)..<closeParen]
-        .trimmingCharacters(in: .whitespaces)
-      return (id, name)
-    }
-    return (inner, inner)
-  }
-
-  fileprivate static func parseDomainStart(
-    in lines: [String],
-    at index: Int
-  ) -> (builder: DomainBuilder, consumedLines: Int)? {
-    let line = lines[index]
-    if let header = parseDomainHeader(line) {
-      return (DomainBuilder(id: header.id, displayName: header.displayName), 1)
-    }
-    if isBannerSeparator(line),
-      index + 2 < lines.count,
-      !isBannerSeparator(lines[index + 1]),
-      isBannerSeparator(lines[index + 2])
-    {
-      let providerID = lines[index + 1]
-      return (DomainBuilder(id: providerID, displayName: providerID), 3)
-    }
-    return nil
-  }
-
-  fileprivate static func isBannerSeparator(_ line: String) -> Bool {
-    line.count >= 4 && line.allSatisfy { $0 == "=" }
-  }
-
-  fileprivate static func extractPrefixedValue(_ line: String, prefix: String) -> String? {
-    guard line.hasPrefix(prefix) else { return nil }
-    let value = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-    return value.isEmpty ? nil : value
-  }
-
-  fileprivate static func updateDomainBuilder(_ builder: inout DomainBuilder, from line: String) {
-    if line.hasPrefix("mount:") {
-      builder.mountPath = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-    } else if let name = extractPrefixedValue(line, prefix: "+ display name:") {
-      builder.displayName = name
-    } else if let root = extractPrefixedValue(line, prefix: "+ root:") {
-      if builder.mountPath.isEmpty {
-        builder.mountPath = root
-      }
-    } else if let pid = parseAlivePID(line) {
-      builder.extensionPID = pid
-    } else if line.contains("FSEvent:") {
-      if let uuid = extractTokenValue(in: line, prefix: "UUID=") {
-        builder.fsEventUUID = uuid
-      }
-      if let streamRaw = extractTokenValue(in: line, prefix: "StreamID="),
-        let streamID = UInt64(streamRaw)
-      {
-        builder.fsEventStreamID = streamID
-      }
-    }
-  }
-
-  fileprivate static func parseAlivePID(_ line: String) -> Int32? {
-    guard let aliveRange = line.range(of: "alive (") else { return nil }
-    let after = line[aliveRange.upperBound...]
-    guard let closeIdx = after.firstIndex(of: ")"),
-      let pid = Int32(after[..<closeIdx].trimmingCharacters(in: .whitespaces)),
-      pid > 0
-    else { return nil }
-    return pid
-  }
-
-  fileprivate static func extractTokenValue(in line: String, prefix: String) -> String? {
-    for token in line.split(whereSeparator: \.isWhitespace) where token.hasPrefix(prefix) {
-      return String(token.dropFirst(prefix.count))
-    }
-    return nil
-  }
-
-  fileprivate static func parseCompletedBytes(_ line: String) -> (completed: Int64, total: Int64)? {
-    guard let range = line.range(of: "Completed: ") else { return nil }
-    let parts = line[range.upperBound...].split(whereSeparator: \.isWhitespace)
-    guard parts.count >= 3, parts[1] == "of",
-      let completed = Int64(parts[0]), let total = Int64(parts[2])
-    else { return nil }
-    return (completed, total)
-  }
-
-  fileprivate static func parseStuckRetry(_ line: String) -> StuckRetryItem? {
-    let hasNever = line.contains("next:'never'")
-    let hasExcluded = line.contains("excludedFromSync")
-    let hasNotFound = line.contains("itemNotFound")
-    guard hasNever || hasExcluded || hasNotFound else { return nil }
-
-    let identifier: String
-    if let itemToken = extractTokenValue(in: line, prefix: "item:") {
-      identifier = itemToken
-    } else {
-      identifier = String(line.split(whereSeparator: \.isWhitespace)[0])
-    }
-
-    let reason: String
-    if hasExcluded {
-      reason = "excludedFromSync"
-    } else if hasNotFound {
-      reason = "itemNotFound"
-    } else {
-      reason = "retryDeferred"
-    }
-
-    let nextRetry = hasNever ? "never" : "unknown"
-    return StuckRetryItem(identifier: identifier, reason: reason, nextRetry: nextRetry)
   }
 
   fileprivate static func parseZeroOneFlag(_ value: String) -> Bool? {

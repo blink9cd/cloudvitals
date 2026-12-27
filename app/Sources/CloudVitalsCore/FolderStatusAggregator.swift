@@ -75,6 +75,8 @@ public enum FolderStatusAggregator {
       .map { name, accumulator in accumulator.summary(named: name) }
       .sorted { $0.name < $1.name }
 
+    let syncBlockers = FilenameLint.scan(entries: entries)
+
     return FolderSyncReport(
       rootPath: rootPath,
       totalFiles: totalFiles,
@@ -89,7 +91,8 @@ public enum FolderStatusAggregator {
       subfolders: subfolders,
       sampleUntrackedPaths: sampleUntrackedPaths,
       sampleErrorPaths: sampleErrorPaths,
-      transferProgress: transferProgress
+      transferProgress: transferProgress,
+      syncBlockers: syncBlockers
     )
   }
 

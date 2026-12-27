@@ -65,8 +65,8 @@ public enum ProcessParser {
     return add2Overflow ? nil : total
   }
 
-  /// Parses `ps -eo pid,etime,comm` or `ps -eo pid,pcpu,pmem,etime,comm` stdout into snapshots,
-  /// skipping headers and malformed lines.
+  /// Parses `ps -eo pid,etime,comm`, `ps -eo pid,pcpu,pmem,etime,comm`, or
+  /// `ps -eo pid,uid,pcpu,pmem,etime,comm` stdout into snapshots, skipping headers and malformed lines.
   public static func parseProcessTable(_ output: String) -> [ProcessSnapshot] {
     var snapshots: [ProcessSnapshot] = []
 
@@ -85,25 +85,60 @@ public enum ProcessParser {
         continue
       }
 
-      guard let cpuPercent = Double(secondToken),
-        let (memToken, afterMem) = splitFirstToken(afterSecond),
-        let memoryPercent = Double(memToken),
-        let (etimeToken, commandPart) = splitFirstToken(afterMem),
-        let elapsed = parseElapsedSeconds(etimeToken)
-      else { continue }
+      if let sixCol = parseSixColumnTail(pid: pid, uidToken: secondToken, rest: afterSecond) {
+        snapshots.append(sixCol)
+        continue
+      }
 
-      snapshots.append(
-        ProcessSnapshot(
-          pid: pid,
-          elapsedSeconds: elapsed,
-          command: commandPart,
-          cpuPercent: cpuPercent,
-          memoryPercent: memoryPercent
-        )
-      )
+      if let fiveCol = parseFiveColumnTail(pid: pid, cpuToken: secondToken, rest: afterSecond) {
+        snapshots.append(fiveCol)
+      }
     }
 
     return snapshots
+  }
+
+  private static func parseSixColumnTail(
+    pid: Int32,
+    uidToken: String,
+    rest: String
+  ) -> ProcessSnapshot? {
+    guard let uid = UInt32(uidToken),
+      let (cpuToken, afterCPU) = splitFirstToken(rest),
+      let cpuPercent = Double(cpuToken), cpuPercent.isFinite,
+      let (memToken, afterMem) = splitFirstToken(afterCPU),
+      let memoryPercent = Double(memToken), memoryPercent.isFinite,
+      let (etimeToken, commandPart) = splitFirstToken(afterMem),
+      let elapsed = parseElapsedSeconds(etimeToken)
+    else { return nil }
+    return ProcessSnapshot(
+      pid: pid,
+      elapsedSeconds: elapsed,
+      command: commandPart,
+      cpuPercent: cpuPercent,
+      memoryPercent: memoryPercent,
+      uid: uid
+    )
+  }
+
+  private static func parseFiveColumnTail(
+    pid: Int32,
+    cpuToken: String,
+    rest: String
+  ) -> ProcessSnapshot? {
+    guard let cpuPercent = Double(cpuToken), cpuPercent.isFinite,
+      let (memToken, afterMem) = splitFirstToken(rest),
+      let memoryPercent = Double(memToken), memoryPercent.isFinite,
+      let (etimeToken, commandPart) = splitFirstToken(afterMem),
+      let elapsed = parseElapsedSeconds(etimeToken)
+    else { return nil }
+    return ProcessSnapshot(
+      pid: pid,
+      elapsedSeconds: elapsed,
+      command: commandPart,
+      cpuPercent: cpuPercent,
+      memoryPercent: memoryPercent
+    )
   }
 
   private static func splitFirstToken(_ text: String) -> (token: String, rest: String)? {

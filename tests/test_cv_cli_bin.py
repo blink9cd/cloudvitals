@@ -86,6 +86,10 @@ class CliBinResolutionTest(unittest.TestCase):
             kit.home / ".local" / "bin",
         )
         self.assertEqual(
+            cv_cli_bin.resolve_cli_bin_dir(Path("~"), kit.home),
+            kit.home,
+        )
+        self.assertEqual(
             cv_cli_bin.resolve_cli_bin_dir(Path("~/custom/bin"), kit.home),
             kit.home / "custom" / "bin",
         )
@@ -135,10 +139,19 @@ class BuildAndInstallCliBinaryTest(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), b"#!/bin/sh\necho ok\n")
         if sys.platform != "win32":
             self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o755)
+            for folder in (scratch.parent.parent, scratch.parent, scratch):
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
         self.assertEqual(len(seen_argvs), 2)
         self.assertIn("--product", seen_argvs[0])
         self.assertIn("cloudvitals", seen_argvs[0])
         self.assertIn(f"installed cloudvitals CLI at {dest}", kit.out.getvalue())
+
+        bin_dir_prebuilt = kit.home / "prebuilt-bin"
+        dest2 = cv_cli_bin.install_cli_binary(
+            host, kit.layout, package, bin_dir_prebuilt, built=built
+        )
+        self.assertEqual(dest2, bin_dir_prebuilt / "cloudvitals")
+        self.assertEqual(len(seen_argvs), 2)
 
     def test_build_cli_binary_handles_timeout_and_oserror(self) -> None:
         kit = _make_kit(self)
@@ -230,6 +243,11 @@ class UninstallStatusAndMainIntegrationTest(unittest.TestCase):
     def test_install_skips_cli_when_install_app_returns_nonzero(self) -> None:
         kit = _make_kit(self)
         with (
+            mock.patch.object(
+                cv_cli_bin,
+                "build_cli_binary",
+                return_value=kit.home / "scratch" / "cloudvitals",
+            ),
             mock.patch.object(mk_agent, "install_app", return_value=1),
             mock.patch.object(cv_cli_bin, "install_cli_binary") as cli_mock,
         ):
@@ -238,6 +256,18 @@ class UninstallStatusAndMainIntegrationTest(unittest.TestCase):
             )
         self.assertEqual(code, 1)
         cli_mock.assert_not_called()
+
+    def test_check_cli_binary_rejects_symlink(self) -> None:
+        kit = _make_kit(self)
+        target = kit.home / "real-bin" / "cloudvitals"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write.replace_bytes(target, b"#!/bin/sh\n", mode=0o755)
+        bin_dir = kit.home / "link-bin"
+        bin_dir.mkdir()
+        (bin_dir / "cloudvitals").symlink_to(target)
+        rows, reasons = cv_cli_bin.check_cli_binary(bin_dir, kit.layout)
+        self.assertEqual(rows, [("cli", f"not installed ({bin_dir / 'cloudvitals'})")])
+        self.assertEqual(len(reasons), 1)
 
     def test_uninstall_removes_cli_binary_when_present_and_ignores_when_absent(
         self,
@@ -321,12 +351,14 @@ class StatusModeTest(unittest.TestCase):
 
     def test_status_healthy_installed_returns_0(self) -> None:
         kit = _make_kit(self)
+        fake_py = kit.home / "bin" / "python3"
+        _write_text(fake_py, "")
         _write_text(kit.paths.launch_agent_plist, "<plist/>")
         _write_settings(
             kit.paths.settings_file,
             {
                 "format": cloudvitals.SETTINGS_FORMAT,
-                "python": "/usr/bin/python3",
+                "python": str(fake_py),
                 "script": str(kit.host.script),
                 "cli_executable": "cloudvitals",
             },
@@ -372,35 +404,59 @@ class StatusModeTest(unittest.TestCase):
                 "format": cloudvitals.SETTINGS_FORMAT,
                 "python": "relative/py",
                 "script": str(kit.home / "does-not-exist.py"),
+                "cli_executable": "../bad",
             },
         )
         rows, reasons = cloudvitals.check_settings(settings_file)
         self.assertIn(("python", "invalid"), rows)
         self.assertIn(("script", "missing"), rows)
-        self.assertEqual(len(reasons), 2)
+        self.assertIn(("cli_executable", "invalid"), rows)
+        self.assertEqual(len(reasons), 3)
 
         _write_settings(
             settings_file,
             {
                 "format": cloudvitals.SETTINGS_FORMAT,
-                "python": "/usr/bin/python3\x00bad",
+                "python": str(kit.home / "missing-python3"),
                 "script": f"{kit.host.script}\x00bad",
+                "cli_executable": "",
             },
         )
         rows, reasons = cloudvitals.check_settings(settings_file)
-        self.assertIn(("python", "invalid"), rows)
+        self.assertIn(("python", "missing"), rows)
         self.assertIn(("script", "missing"), rows)
-        self.assertEqual(len(reasons), 2)
+        self.assertIn(("cli_executable", "invalid"), rows)
+        self.assertEqual(len(reasons), 3)
+
+        fake_py = kit.home / "bin" / "python3"
+        _write_text(fake_py, "")
+        _write_settings(
+            settings_file,
+            {
+                "format": cloudvitals.SETTINGS_FORMAT,
+                "python": str(fake_py),
+                "script": str(kit.host.script),
+                "cli_executable": "cloudvitals",
+            },
+        )
+        rows, reasons = cloudvitals.check_settings(settings_file)
+        self.assertIn(("python", "present"), rows)
+        self.assertIn(("script", "present"), rows)
+        self.assertIn(("cli_executable", "present"), rows)
+        self.assertEqual(reasons, [])
 
     def test_status_without_legacy_bundle_difference(self) -> None:
         kit = _make_kit(self)
+        fake_py = kit.home / "bin" / "python3"
+        _write_text(fake_py, "")
         _write_text(kit.paths.launch_agent_plist, "<plist/>")
         _write_settings(
             kit.paths.settings_file,
             {
                 "format": cloudvitals.SETTINGS_FORMAT,
-                "python": "/usr/bin/python3",
+                "python": str(fake_py),
                 "script": str(kit.host.script),
+                "cli_executable": "cloudvitals",
             },
         )
         no_app_dir_layout = mk_layout.Layout(

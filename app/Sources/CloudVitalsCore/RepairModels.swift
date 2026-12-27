@@ -8,13 +8,15 @@ public enum RepairAction: String, Sendable, Equatable, Codable, CaseIterable {
   case retriggerUntracked = "retrigger-untracked"
   /// Cleanly quit and relaunch a cloud storage provider application.
   case restartProvider = "restart-provider"
+  /// Evict local copies of verified-uploaded files to reclaim disk space.
+  case evictUploaded = "evict-uploaded"
 }
 
 /// Input parameters describing a requested repair operation.
 public struct RepairRequest: Sendable, Equatable, Codable {
   /// Which repair action to plan or execute.
   public let action: RepairAction
-  /// Target directory path inside `~/Library/CloudStorage` (required for `retriggerUntracked`).
+  /// Target directory path inside `~/Library/CloudStorage` (required for `retriggerUntracked` and `evictUploaded`).
   public let targetPath: String?
   /// Provider identifier (required for `restartProvider`).
   public let providerID: String?

@@ -195,6 +195,11 @@ public struct FileSyncMetadata: Sendable, Equatable, Codable {
     self.isExcludedFromSync = isExcludedFromSync
     self.uploadingError = uploadingError
   }
+
+  /// Whether this entry is a verified-uploaded regular file with no active upload, error, or sync exclusion.
+  public var isSafeToEvict: Bool {
+    !isDirectory && isUploaded && !isUploading && uploadingError == nil && !isExcludedFromSync
+  }
 }
 
 /// Aggregated synchronization counts and byte totals for one top-level subfolder.
@@ -277,6 +282,8 @@ public struct FolderSyncReport: Sendable, Equatable, Codable {
   public let sampleErrorPaths: [String]
   /// Optional live transfer progress from `fileproviderctl dump`.
   public let transferProgress: TransferProgress?
+  /// Filenames or paths that can block cross-platform cloud synchronization.
+  public let syncBlockers: [SyncBlocker]
 
   /// Bytes stored cloud-only (dataless) without consuming local disk space.
   public var cloudOnlyBytes: Int64 { max(0, totalBytes - allocatedBytes) }
@@ -296,7 +303,8 @@ public struct FolderSyncReport: Sendable, Equatable, Codable {
     subfolders: [SubfolderSummary],
     sampleUntrackedPaths: [String],
     sampleErrorPaths: [String],
-    transferProgress: TransferProgress? = nil
+    transferProgress: TransferProgress? = nil,
+    syncBlockers: [SyncBlocker] = []
   ) {
     self.rootPath = rootPath
     self.totalFiles = totalFiles
@@ -312,39 +320,7 @@ public struct FolderSyncReport: Sendable, Equatable, Codable {
     self.sampleUntrackedPaths = sampleUntrackedPaths
     self.sampleErrorPaths = sampleErrorPaths
     self.transferProgress = transferProgress
-  }
-}
-
-/// Sync engine status parsed from Google Drive's `drive_fs.txt` log.
-public struct DriveEngineState: Sendable, Equatable, Codable {
-  /// Number of queued sync operations.
-  public let operationQueueSize: Int
-  /// Number of active downloads.
-  public let allDownloads: Int
-  /// Whether local and remote change IDs are caught up.
-  public let changeIDsUpToDate: Bool
-  /// Largest local change ID recorded by DriveFS.
-  public let largestLocalChangeID: Int64
-  /// Whether DriveFS is actively fetching remote changes.
-  public let fetchingChanges: Bool
-  /// Recent error or warning lines (`ZE` / `ZW`) extracted from the log tail.
-  public let recentErrors: [String]
-
-  /// Creates a Google Drive sync engine state snapshot.
-  public init(
-    operationQueueSize: Int,
-    allDownloads: Int,
-    changeIDsUpToDate: Bool,
-    largestLocalChangeID: Int64,
-    fetchingChanges: Bool,
-    recentErrors: [String] = []
-  ) {
-    self.operationQueueSize = operationQueueSize
-    self.allDownloads = allDownloads
-    self.changeIDsUpToDate = changeIDsUpToDate
-    self.largestLocalChangeID = largestLocalChangeID
-    self.fetchingChanges = fetchingChanges
-    self.recentErrors = recentErrors
+    self.syncBlockers = syncBlockers
   }
 }
 
@@ -358,8 +334,14 @@ public struct DiagnosticReport: Sendable, Equatable, Codable {
   public let findings: [DiagnosticFinding]
   /// Live transfer progress, if available.
   public let transferProgress: TransferProgress?
+  /// Per-domain live transfer progress keyed by domain identifier.
+  public let domainTransferProgress: [String: TransferProgress]
   /// Optional provider-specific sync engine state.
   public let driveState: DriveEngineState?
+  /// Recent `com.apple.FileProvider` error lines from the macOS unified log.
+  public let recentFileProviderErrors: [String]
+  /// Diagnostic probes that timed out or failed during collection.
+  public let degradedProbes: [String]
 
   /// Creates a diagnostic report.
   public init(
@@ -367,13 +349,19 @@ public struct DiagnosticReport: Sendable, Equatable, Codable {
     domains: [DomainInfo],
     findings: [DiagnosticFinding],
     transferProgress: TransferProgress? = nil,
-    driveState: DriveEngineState? = nil
+    domainTransferProgress: [String: TransferProgress] = [:],
+    driveState: DriveEngineState? = nil,
+    recentFileProviderErrors: [String] = [],
+    degradedProbes: [String] = []
   ) {
     self.overallSeverity = overallSeverity
     self.domains = domains
     self.findings = findings
     self.transferProgress = transferProgress
+    self.domainTransferProgress = domainTransferProgress
     self.driveState = driveState
+    self.recentFileProviderErrors = recentFileProviderErrors
+    self.degradedProbes = degradedProbes
   }
 
   /// Menu-bar status light for this report, showing `.finding` (blue) when healthy and syncing.

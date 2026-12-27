@@ -1,7 +1,7 @@
 // Menu-bar popover view built on MenubarKitViews' MenuStack and MenuSection primitives.
-import AppKit
 import CloudVitalsCore
 import CloudVitalsLive
+import Foundation
 import MenubarKitCore
 import MenubarKitViews
 import SwiftUI
@@ -9,7 +9,6 @@ import SwiftUI
 /// Menu-bar popover displaying diagnostic status, active problems, domains, and actions.
 struct MenuBarPopoverView: View {
   let viewModel: CloudVitalsViewModel
-  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
     let split = viewModel.problemSplit
@@ -44,6 +43,9 @@ struct MenuBarPopoverView: View {
       if let refreshError = viewModel.refreshError {
         NoteLine(text: refreshError)
       }
+      if let degraded = viewModel.report?.degradedProbes, !degraded.isEmpty {
+        NoteLine(text: "Degraded probes (\(degraded.count)): \(degraded.joined(separator: ", "))")
+      }
     }
   }
 
@@ -58,9 +60,7 @@ struct MenuBarPopoverView: View {
           light: finding.severity.light,
           name: finding.title,
           detail: finding.detail,
-          help: finding.cliCommand.map { "CLI: \($0)" },
-          control: .acknowledge { viewModel.acknowledge(finding) },
-          actions: rowActions(for: finding)
+          control: .acknowledge { viewModel.acknowledge(finding) }
         )
       }
       AcknowledgeAllItem(offered: split.offersAcknowledgeAll, count: split.count) {
@@ -92,7 +92,7 @@ struct MenuBarPopoverView: View {
         DomainStatusRow(
           domain: domain,
           light: domainLight(for: domain),
-          transferProgress: viewModel.transferProgress
+          transferProgress: viewModel.transferProgress(for: domain.id)
         )
       }
     }
@@ -105,47 +105,38 @@ struct MenuBarPopoverView: View {
         symbol: "stethoscope",
         shortcut: "d"
       ) {
-        openWindow(id: DiagnosticsWindowID.main)
-        NSApp.activate(ignoringOtherApps: true)
+        viewModel.requestDiagnosticsWindow()
       }
-      MenuItem(
-        title: "Copy CLI Doctor Command",
-        symbol: "doc.on.doc",
-        closes: false
-      ) {
-        viewModel.copyToPasteboard("cloudvitals doctor")
-      }
-      SwitchRow(
-        name: "Start at Login",
-        isOn: viewModel.startAtLogin,
-        pending: viewModel.isUpdatingLoginItem,
-        failure: viewModel.loginItemError
-      ) {
-        viewModel.toggleStartAtLogin()
-      }
-      if let loginItemError = viewModel.loginItemError {
-        NoteLine(text: loginItemError)
+      if viewModel.isManagedByLaunchAgent {
+        StatusRow(label: "Start at Login", value: "Managed by LaunchAgent")
+      } else {
+        SwitchRow(
+          name: "Start at Login",
+          isOn: viewModel.startAtLogin,
+          pending: viewModel.isUpdatingLoginItem,
+          failure: viewModel.loginItemError
+        ) {
+          viewModel.toggleStartAtLogin()
+        }
+        if let loginItemError = viewModel.loginItemError {
+          NoteLine(text: loginItemError)
+        }
       }
     }
-  }
-
-  private func rowActions(for finding: DiagnosticFinding) -> [RowAction] {
-    guard let command = finding.cliCommand else { return [] }
-    let copyAction = RowAction(title: "Copy CLI", help: "Copy \(command) to clipboard") {
-      viewModel.copyToPasteboard(command)
-    }
-    return [copyAction]
   }
 
   private func domainLight(for domain: DomainInfo) -> Light {
-    let findings = viewModel.report?.findings ?? []
-    let domainProblems = findings.filter {
+    let activeFindings = viewModel.problemSplit.active
+    let domainProblems = activeFindings.filter {
       $0.severity != .ok && ($0.domainID == nil || $0.domainID == domain.id)
     }
     if let worst = Light.worst(domainProblems.map(\.severity.light)) {
       return worst
     }
-    if (viewModel.transferProgress?.activeJobCount ?? 0) > 0 {
+    if domain.extensionPID == nil {
+      return .off
+    }
+    if (viewModel.transferProgress(for: domain.id)?.activeJobCount ?? 0) > 0 {
       return .finding
     }
     return .good
@@ -163,6 +154,9 @@ private struct DomainStatusRow: View {
   }
 
   private var statusText: String {
+    if domain.extensionPID == nil {
+      return "Offline"
+    }
     if isSyncing {
       return "Syncing"
     }

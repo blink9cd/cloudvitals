@@ -12,6 +12,8 @@ public struct ProcessSnapshot: Sendable, Equatable, Codable {
   public let cpuPercent: Double
   /// Percentage of resident memory utilization reported by `ps` (`pmem`).
   public let memoryPercent: Double
+  /// Real user ID reported by `ps` (`uid`), if available.
+  public let uid: UInt32?
 
   /// Creates a process snapshot.
   public init(
@@ -19,13 +21,15 @@ public struct ProcessSnapshot: Sendable, Equatable, Codable {
     elapsedSeconds: Int,
     command: String,
     cpuPercent: Double = 0.0,
-    memoryPercent: Double = 0.0
+    memoryPercent: Double = 0.0,
+    uid: UInt32? = nil
   ) {
     self.pid = pid
     self.elapsedSeconds = elapsedSeconds
     self.command = command
     self.cpuPercent = cpuPercent
     self.memoryPercent = memoryPercent
+    self.uid = uid
   }
 }
 
@@ -88,12 +92,15 @@ public struct StuckRetryItem: Sendable, Equatable, Codable {
   public let reason: String
   /// Scheduled next retry value (for example, `never`).
   public let nextRetry: String
+  /// Optional FileProvider domain identifier owning this retry entry.
+  public let domainID: String?
 
   /// Creates a stuck retry entry.
-  public init(identifier: String, reason: String, nextRetry: String) {
+  public init(identifier: String, reason: String, nextRetry: String, domainID: String? = nil) {
     self.identifier = identifier
     self.reason = reason
     self.nextRetry = nextRetry
+    self.domainID = domainID
   }
 }
 
@@ -101,8 +108,10 @@ public struct StuckRetryItem: Sendable, Equatable, Codable {
 public struct DumpSummary: Sendable, Equatable, Codable {
   /// Domains discovered in the dump output.
   public let domains: [DomainInfo]
-  /// Active transfer progress, if present in the dump.
+  /// Aggregate active transfer progress across all domains, if present in the dump.
   public let transferProgress: TransferProgress?
+  /// Per-domain active transfer progress keyed by domain identifier.
+  public let domainTransferProgress: [String: TransferProgress]
   /// Stuck retry entries discovered in the dump.
   public let stuckRetries: [StuckRetryItem]
 
@@ -110,10 +119,12 @@ public struct DumpSummary: Sendable, Equatable, Codable {
   public init(
     domains: [DomainInfo] = [],
     transferProgress: TransferProgress? = nil,
+    domainTransferProgress: [String: TransferProgress] = [:],
     stuckRetries: [StuckRetryItem] = []
   ) {
     self.domains = domains
     self.transferProgress = transferProgress
+    self.domainTransferProgress = domainTransferProgress
     self.stuckRetries = stuckRetries
   }
 }
@@ -132,5 +143,42 @@ public struct EvaluatedItem: Sendable, Equatable, Codable {
     self.itemIdentifier = itemIdentifier
     self.isUploaded = isUploaded
     self.isUploading = isUploading
+  }
+}
+
+/// Sync engine status parsed from Google Drive's `drive_fs.txt` log.
+public struct DriveEngineState: Sendable, Equatable, Codable {
+  /// Number of queued sync operations.
+  public let operationQueueSize: Int
+  /// Number of active downloads.
+  public let allDownloads: Int
+  /// Whether local and remote change IDs are caught up.
+  public let changeIDsUpToDate: Bool
+  /// Largest local change ID recorded by DriveFS.
+  public let largestLocalChangeID: Int64
+  /// Whether DriveFS is actively fetching remote changes.
+  public let fetchingChanges: Bool
+  /// Recent error or warning lines (`ZE` / `ZW`) extracted from the log tail.
+  public let recentErrors: [String]
+  /// Whether numeric sync-engine activity counters were parsed (`false` for error-only fallback).
+  public let hasActivityState: Bool
+
+  /// Creates a Google Drive sync engine state snapshot.
+  public init(
+    operationQueueSize: Int,
+    allDownloads: Int,
+    changeIDsUpToDate: Bool,
+    largestLocalChangeID: Int64,
+    fetchingChanges: Bool,
+    recentErrors: [String] = [],
+    hasActivityState: Bool = true
+  ) {
+    self.operationQueueSize = operationQueueSize
+    self.allDownloads = allDownloads
+    self.changeIDsUpToDate = changeIDsUpToDate
+    self.largestLocalChangeID = largestLocalChangeID
+    self.fetchingChanges = fetchingChanges
+    self.recentErrors = recentErrors
+    self.hasActivityState = hasActivityState
   }
 }

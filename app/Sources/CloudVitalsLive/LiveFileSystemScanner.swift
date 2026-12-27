@@ -3,7 +3,9 @@ import Darwin
 import Foundation
 
 /// Errors thrown by `LiveFileSystemScanner` when host filesystem operations fail.
-public enum LiveFileSystemError: Error, Sendable, Equatable, CustomStringConvertible {
+public enum LiveFileSystemError: Error, LocalizedError, Sendable, Equatable,
+  CustomStringConvertible
+{
   /// Target path does not exist or is not a readable directory.
   case unreadableDirectory(String)
   /// Available disk capacity could not be queried for the given path.
@@ -12,6 +14,10 @@ public enum LiveFileSystemError: Error, Sendable, Equatable, CustomStringConvert
   case cloneFailed(source: String, destination: String, detail: String)
   /// Refused to reuse a directory path that already exists.
   case directoryAlreadyExists(String)
+  /// Refused to operate on a symbolic link.
+  case symlinkNotAllowed(String)
+  /// Refused to evict an item that is not verified as uploaded.
+  case itemNotUploaded(String)
 
   /// Human-readable description of the filesystem error.
   public var description: String {
@@ -24,8 +30,15 @@ public enum LiveFileSystemError: Error, Sendable, Equatable, CustomStringConvert
       return "APFS clone failed from '\(source)' to '\(destination)': \(detail)"
     case .directoryAlreadyExists(let path):
       return "Directory already exists at: \(path)"
+    case .symlinkNotAllowed(let path):
+      return "Refused to operate on symbolic link: \(path)"
+    case .itemNotUploaded(let path):
+      return "Refused to evict item that is not verified as uploaded: \(path)"
     }
   }
+
+  /// Localized error description matching `description`.
+  public var errorDescription: String? { description }
 }
 
 /// Live macOS filesystem scanner reading `URLResourceKey` metadata and cloning via APFS.
@@ -39,6 +52,7 @@ public struct LiveFileSystemScanner: FileSystemScanning {
     .ubiquitousItemIsUploadingKey,
     .ubiquitousItemIsExcludedFromSyncKey,
     .ubiquitousItemUploadingErrorKey,
+    .ubiquitousItemDownloadingStatusKey,
   ]
   private static let metadataKeySet: Set<URLResourceKey> = Set(metadataKeys)
 
@@ -88,7 +102,10 @@ public struct LiveFileSystemScanner: FileSystemScanning {
     }.sorted()
   }
 
-  /// Scans `path` using `URLResourceKey` metadata without opening or materializing file contents.
+  /// Scans `path` using POSIX `readdir` and `URLResourceKey` without materializing dataless files.
+  ///
+  /// Uses `opendir`/`readdir` instead of `FileManager.enumerator` because Foundation silently hides
+  /// stray AppleDouble (`._*`) files on macOS.
   public func scanFolder(at path: String) throws -> [FileSyncMetadata] {
     let manager = FileManager.default
     var isDir: ObjCBool = false
@@ -97,24 +114,8 @@ public struct LiveFileSystemScanner: FileSystemScanning {
       throw LiveFileSystemError.unreadableDirectory(path)
     }
 
-    guard
-      let enumerator = manager.enumerator(
-        at: rootURL,
-        includingPropertiesForKeys: Self.metadataKeys,
-        options: [.skipsHiddenFiles]
-      )
-    else {
-      throw LiveFileSystemError.unreadableDirectory(path)
-    }
-
-    let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
     var results: [FileSyncMetadata] = []
-    for case let itemURL as URL in enumerator {
-      let standardized = itemURL.standardizedFileURL
-      let relative = relativePath(of: standardized.path, under: rootPrefix)
-      let values = try standardized.resourceValues(forKeys: Self.metadataKeySet)
-      results.append(makeMetadata(relativePath: relative, from: values))
-    }
+    try walkDirectory(dirURL: rootURL, relativePrefix: "", into: &results)
     return results
   }
 
@@ -199,16 +200,107 @@ public struct LiveFileSystemScanner: FileSystemScanning {
     try FileManager.default.removeItem(atPath: path)
   }
 
+  /// Evicts the local copy of a verified-uploaded file, rejecting symlinks and unsafe items.
+  public func evictItem(at path: String) throws {
+    let attrs = try FileManager.default.attributesOfItem(atPath: path)
+    if (attrs[.type] as? FileAttributeType) == .typeSymbolicLink {
+      throw LiveFileSystemError.symlinkNotAllowed(path)
+    }
+    let meta = try itemMetadata(at: path)
+    guard meta.isSafeToEvict else {
+      throw LiveFileSystemError.itemNotUploaded(path)
+    }
+    try FileManager.default.evictUbiquitousItem(at: URL(fileURLWithPath: path))
+  }
+
   /// Returns whether a file or directory currently exists at `path`.
   public func fileExists(at path: String) -> Bool {
     FileManager.default.fileExists(atPath: path)
   }
 
-  private func relativePath(of fullPath: String, under rootPrefix: String) -> String {
-    if fullPath.hasPrefix(rootPrefix) {
-      return String(fullPath.dropFirst(rootPrefix.count))
+  /// Returns whether `pathA` and `pathB` reside on the same filesystem volume (`st_dev`).
+  public func sameVolume(pathA: String, pathB: String) -> Bool {
+    var statA = Darwin.stat()
+    var statB = Darwin.stat()
+    guard stat(pathA, &statA) == 0, stat(pathB, &statB) == 0 else {
+      return false
     }
-    return URL(fileURLWithPath: fullPath).lastPathComponent
+    return statA.st_dev == statB.st_dev
+  }
+}
+
+extension LiveFileSystemScanner {
+  private func readDirectoryEntries(at dirURL: URL) throws -> [String] {
+    let dirFD = Darwin.open(dirURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    guard dirFD >= 0 else {
+      throw LiveFileSystemError.unreadableDirectory(dirURL.path)
+    }
+    guard let dir = Darwin.fdopendir(dirFD) else {
+      _ = Darwin.close(dirFD)
+      throw LiveFileSystemError.unreadableDirectory(dirURL.path)
+    }
+    defer { Darwin.closedir(dir) }
+
+    var childNames: [String] = []
+    while let entry = Darwin.readdir(dir) {
+      let nameCapacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
+      let name = withUnsafePointer(to: &entry.pointee.d_name) { ptr in
+        ptr.withMemoryRebound(to: CChar.self, capacity: nameCapacity) { String(cString: $0) }
+      }
+      if name == "." || name == ".." { continue }
+      if name.hasPrefix(".") && !name.hasPrefix("._") { continue }
+      childNames.append(name)
+    }
+    return childNames.sorted()
+  }
+
+  private func walkDirectory(
+    dirURL: URL,
+    relativePrefix: String,
+    into results: inout [FileSyncMetadata]
+  ) throws {
+    let childNames = try readDirectoryEntries(at: dirURL)
+    let keys = Self.metadataKeySet.union([.isSymbolicLinkKey])
+    for name in childNames {
+      let itemURL = dirURL.appendingPathComponent(name)
+      let relative = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
+      let values: URLResourceValues
+      do {
+        values = try itemURL.resourceValues(forKeys: keys)
+      } catch {
+        if Self.isSkippableEntryError(error) {
+          continue
+        }
+        throw error
+      }
+      if values.isSymbolicLink == true {
+        continue
+      }
+      let meta = makeMetadata(relativePath: relative, from: values)
+      results.append(meta)
+      if meta.isDirectory {
+        do {
+          try walkDirectory(dirURL: itemURL, relativePrefix: relative, into: &results)
+        } catch LiveFileSystemError.unreadableDirectory {
+          continue
+        }
+      }
+    }
+  }
+
+  private static func isSkippableEntryError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain {
+      return nsError.code == NSFileReadNoSuchFileError
+        || nsError.code == NSFileNoSuchFileError
+        || nsError.code == NSFileReadNoPermissionError
+    }
+    if nsError.domain == NSPOSIXErrorDomain {
+      return nsError.code == Int(ENOENT)
+        || nsError.code == Int(EACCES)
+        || nsError.code == Int(EPERM)
+    }
+    return false
   }
 
   private func makeMetadata(
@@ -217,16 +309,36 @@ public struct LiveFileSystemScanner: FileSystemScanning {
   ) -> FileSyncMetadata {
     let isDirectory = values.isDirectory ?? false
     let size = isDirectory ? 0 : Int64(values.fileSize ?? 0)
-    let allocated = isDirectory ? 0 : (values.totalFileAllocatedSize.map(Int64.init) ?? size)
+    let isUploaded = values.ubiquitousItemIsUploaded ?? false
+    let isDataless = values.ubiquitousItemDownloadingStatus == .notDownloaded
+    let allocated = Self.resolvedAllocatedBytes(
+      isDirectory: isDirectory,
+      fileSize: size,
+      reportedAllocatedSize: values.totalFileAllocatedSize,
+      isUploaded: isUploaded,
+      isDataless: isDataless
+    )
     return FileSyncMetadata(
       relativePath: relativePath,
       isDirectory: isDirectory,
       fileSize: size,
       allocatedBytes: allocated,
-      isUploaded: values.ubiquitousItemIsUploaded ?? false,
+      isUploaded: isUploaded,
       isUploading: values.ubiquitousItemIsUploading ?? false,
       isExcludedFromSync: values.ubiquitousItemIsExcludedFromSync ?? false,
       uploadingError: values.ubiquitousItemUploadingError?.localizedDescription
     )
+  }
+
+  static func resolvedAllocatedBytes(
+    isDirectory: Bool,
+    fileSize: Int64,
+    reportedAllocatedSize: Int?,
+    isUploaded: Bool,
+    isDataless: Bool
+  ) -> Int64 {
+    if isDirectory { return 0 }
+    if let reported = reportedAllocatedSize { return Int64(reported) }
+    return (isUploaded || isDataless) ? 0 : fileSize
   }
 }

@@ -60,6 +60,7 @@ private final class StubFileSystem: FileSystemScanning, @unchecked Sendable {
   func cloneItem(from sourcePath: String, to destinationPath: String) throws {}
   func createDirectory(at path: String) throws {}
   func removeItem(at path: String) throws { removedItems.append(path) }
+  func evictItem(at path: String) throws {}
   func fileExists(at path: String) -> Bool { false }
 }
 
@@ -198,7 +199,11 @@ private struct StubAdapter: ProviderAdapter {
 
   let validTarget = cloudRoot.appendingPathComponent("Drive", isDirectory: true)
   try FileManager.default.createDirectory(at: validTarget, withIntermediateDirectories: true)
-  for badRelative in ["", ".", "..", "../escape.txt", "/leading.txt"] {
+  let secretFile = outsideDir.appendingPathComponent("secret.txt")
+  try Data("x".utf8).write(to: secretFile)
+  let nestedSymlink = validTarget.appendingPathComponent("link.txt")
+  try FileManager.default.createSymbolicLink(at: nestedSymlink, withDestinationURL: secretFile)
+  for badRelative in ["", ".", "..", "../escape.txt", "/leading.txt", "link.txt"] {
     let badEntry = FileSyncMetadata(
       relativePath: badRelative,
       isDirectory: false,
@@ -226,48 +231,26 @@ private struct StubAdapter: ProviderAdapter {
   )
   let validTarget = "/Volumes/Test/Library/CloudStorage/Drive/Work"
   let validStaging = "/Volumes/Test/CloudVitals-Staging-1700000000-abcdef12"
+  let makeForged: (String, [String], String) -> RepairPlan = { target, paths, staging in
+    RepairPlan(
+      request: RepairRequest(action: .retriggerUntracked, targetPath: target),
+      steps: [],
+      affectedPaths: paths,
+      stagingPath: staging
+    )
+  }
 
   let forgedPlans = [
-    // Target outside CloudStorage
-    RepairPlan(
-      request: RepairRequest(action: .retriggerUntracked, targetPath: "/Volumes/Test/Outside"),
-      steps: [],
-      affectedPaths: ["/Volumes/Test/Outside/a.txt"],
-      stagingPath: validStaging
-    ),
-    // Staging outside home staging prefix
-    RepairPlan(
-      request: RepairRequest(action: .retriggerUntracked, targetPath: validTarget),
-      steps: [],
-      affectedPaths: ["\(validTarget)/a.txt"],
-      stagingPath: "/Volumes/Test/ImportantData"
-    ),
-    // Staging with nested subdirectory
-    RepairPlan(
-      request: RepairRequest(action: .retriggerUntracked, targetPath: validTarget),
-      steps: [],
-      affectedPaths: ["\(validTarget)/a.txt"],
-      stagingPath: "\(validStaging)/nested"
-    ),
-    // Affected path escaping via ..
-    RepairPlan(
-      request: RepairRequest(action: .retriggerUntracked, targetPath: validTarget),
-      steps: [],
-      affectedPaths: ["\(validTarget)/../Other/secret.txt"],
-      stagingPath: validStaging
-    ),
-    // Affected path not a direct child (nested)
-    RepairPlan(
-      request: RepairRequest(action: .retriggerUntracked, targetPath: validTarget),
-      steps: [],
-      affectedPaths: ["\(validTarget)/Sub/file.txt"],
-      stagingPath: validStaging
-    ),
+    makeForged("/Volumes/Test/Outside", ["/Volumes/Test/Outside/a.txt"], validStaging),
+    makeForged(validTarget, ["\(validTarget)/a.txt"], "/Volumes/Test/ImportantData"),
+    makeForged(validTarget, ["\(validTarget)/a.txt"], "\(validStaging)/nested"),
+    makeForged(validTarget, ["\(validTarget)/../Other/secret.txt"], validStaging),
+    makeForged(validTarget, [], validStaging),
+    makeForged(validTarget, [validTarget], validStaging),
   ]
 
   for forged in forgedPlans {
-    let outcome = engine.execute(plan: forged, dryRun: false)
-    #expect(outcome.status == .failed)
+    #expect(engine.execute(plan: forged, dryRun: false).status == .failed)
   }
   #expect(fileSystem.movedItems.isEmpty)
   #expect(fileSystem.removedItems.isEmpty)

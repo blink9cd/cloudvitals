@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// Errors thrown by `LiveProcessInspector` when inspecting or signaling processes.
-public enum LiveProcessError: Error, Sendable, Equatable, CustomStringConvertible {
+public enum LiveProcessError: Error, LocalizedError, Sendable, Equatable, CustomStringConvertible {
   /// `/bin/ps` timed out or exited with a non-zero status code.
   case processListFailed(exitCode: Int32, timedOut: Bool, stderr: String)
   /// `Darwin.kill` returned an error status.
@@ -26,28 +26,35 @@ public enum LiveProcessError: Error, Sendable, Equatable, CustomStringConvertibl
       return "Refused to signal invalid PID \(pid); PID must be greater than zero."
     }
   }
+
+  /// Localized error description matching `description`.
+  public var errorDescription: String? { description }
 }
 
 /// Live macOS process inspector backed by `/bin/ps` and `Darwin.kill`.
 public struct LiveProcessInspector: ProcessInspecting {
   private let runner: any ProcessRunning
   private let timeoutSeconds: Double
+  /// Current user's UID used to scope per-user daemon and extension matches.
+  public let currentUID: UInt32
 
   /// Creates a live process inspector using `runner` for `/bin/ps` execution.
   public init(
     runner: any ProcessRunning = LiveCommandRunner(),
-    timeoutSeconds: Double = 10.0
+    timeoutSeconds: Double = 10.0,
+    currentUID: UInt32 = Darwin.getuid()
   ) {
     self.runner = runner
     let safeTimeout = (timeoutSeconds.isFinite && timeoutSeconds > 0) ? timeoutSeconds : 10.0
     self.timeoutSeconds = max(0.5, safeTimeout)
+    self.currentUID = currentUID
   }
 
-  /// Runs `/bin/ps -eo pid,pcpu,pmem,etime,comm` and parses structured process snapshots.
+  /// Runs `/bin/ps -eo pid,uid,pcpu,pmem,etime,comm` and parses structured process snapshots.
   public func listProcesses() throws -> [ProcessSnapshot] {
     let result = try runner.run(
       executable: "/bin/ps",
-      arguments: ["-eo", "pid,pcpu,pmem,etime,comm"],
+      arguments: ["-eo", "pid,uid,pcpu,pmem,etime,comm"],
       timeoutSeconds: timeoutSeconds
     )
     guard result.exitCode == 0 && !result.timedOut else {

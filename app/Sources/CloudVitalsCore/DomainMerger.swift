@@ -8,23 +8,23 @@ public enum DomainMerger {
     dumpDomains: [DomainInfo],
     mountPaths: [String]
   ) -> [DomainInfo] {
-    let standardizedMounts = mountPaths.map(standardizePath).filter { !$0.isEmpty }
+    let uniqueMounts = deduplicatedMounts(from: mountPaths)
     var claimedMounts: Set<String> = []
     for domain in dumpDomains where !isUnresolvedMountPath(domain.mountPath) {
       claimedMounts.insert(standardizePath(domain.mountPath))
     }
 
     var merged: [DomainInfo] = []
-    merged.reserveCapacity(dumpDomains.count + standardizedMounts.count)
+    merged.reserveCapacity(dumpDomains.count + uniqueMounts.count)
 
     for domain in dumpDomains {
       guard isUnresolvedMountPath(domain.mountPath) else {
         merged.append(domain)
         continue
       }
-      if let matchedMount = firstMatchingMount(
+      if let matchedMount = uniqueMatchingMount(
         for: domain.displayName,
-        in: standardizedMounts,
+        in: uniqueMounts,
         excluding: claimedMounts
       ) {
         claimedMounts.insert(matchedMount)
@@ -43,37 +43,46 @@ public enum DomainMerger {
       }
     }
 
-    for mount in standardizedMounts where !claimedMounts.contains(mount) {
+    for mount in uniqueMounts where !claimedMounts.contains(mount) {
       claimedMounts.insert(mount)
       let folderName = URL(fileURLWithPath: mount).lastPathComponent
-      merged.append(
-        DomainInfo(
-          id: folderName,
-          displayName: folderName,
-          mountPath: mount
-        )
-      )
+      merged.append(DomainInfo(id: folderName, displayName: folderName, mountPath: mount))
     }
 
     return merged
+  }
+
+  private static func deduplicatedMounts(from mountPaths: [String]) -> [String] {
+    var uniqueMounts: [String] = []
+    var seenMounts: Set<String> = []
+    for raw in mountPaths {
+      let standardized = standardizePath(raw)
+      if !standardized.isEmpty, seenMounts.insert(standardized).inserted {
+        uniqueMounts.append(standardized)
+      }
+    }
+    return uniqueMounts
   }
 
   private static func isUnresolvedMountPath(_ path: String) -> Bool {
     path.isEmpty || path.hasPrefix("<FPFS>")
   }
 
-  private static func firstMatchingMount(
+  private static func uniqueMatchingMount(
     for displayName: String,
     in mountPaths: [String],
     excluding claimedMounts: Set<String>
   ) -> String? {
     let prefix = compactLowercase(displayName)
     guard !prefix.isEmpty else { return nil }
-    return mountPaths.first { mount in
+    let candidates = mountPaths.filter { mount in
       guard !claimedMounts.contains(mount) else { return false }
       let folderName = URL(fileURLWithPath: mount).lastPathComponent
       return compactLowercase(folderName).hasPrefix(prefix)
     }
+    // Only pair automatically when a single unclaimed mount matches, avoiding multi-account mis-pairing.
+    guard candidates.count == 1 else { return nil }
+    return candidates[0]
   }
 
   private static func compactLowercase(_ value: String) -> String {

@@ -2,9 +2,9 @@ import Foundation
 
 /// Human-readable text and JSON renderers for `cloudvitals` CLI outputs.
 public enum CLIFormatter {
-  private static let bytesPerKilobyte: Double = 1_024
-  private static let bytesPerMegabyte: Double = 1_048_576
-  private static let bytesPerGigabyte: Double = 1_073_741_824
+  private static let bytesPerKilobyte: Double = 1_000
+  private static let bytesPerMegabyte: Double = 1_000_000
+  private static let bytesPerGigabyte: Double = 1_000_000_000
 
   /// Encodes any `Encodable` value as pretty-printed, key-sorted JSON.
   public static func encodeJSON<T: Encodable>(_ value: T) -> String {
@@ -17,6 +17,24 @@ public enum CLIFormatter {
       return "{}"
     }
     return text
+  }
+
+  /// Encodes any `Encodable` value as single-line, key-sorted JSON suitable for NDJSON streams.
+  public static func encodeCompactJSON<T: Encodable>(_ value: T) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    guard
+      let data = try? encoder.encode(value),
+      let text = String(bytes: data, encoding: .utf8)
+    else {
+      return "{}"
+    }
+    return text
+  }
+
+  /// Encodes a CLI error message as a structured JSON object.
+  public static func encodeErrorJSON(_ message: String) -> String {
+    encodeJSON(["error": message])
   }
 
   /// Renders discovered FileProvider domains as JSON or plain text.
@@ -62,6 +80,18 @@ public enum CLIFormatter {
     if let drive = report.driveState {
       lines.append(contentsOf: formatDriveState(drive))
     }
+    if !report.recentFileProviderErrors.isEmpty {
+      lines.append("Recent FileProvider Errors (\(report.recentFileProviderErrors.count)):")
+      for errorLine in report.recentFileProviderErrors {
+        lines.append("  - \(errorLine)")
+      }
+    }
+    if !report.degradedProbes.isEmpty {
+      lines.append("Degraded Probes (\(report.degradedProbes.count)):")
+      for probe in report.degradedProbes {
+        lines.append("  - \(probe)")
+      }
+    }
     return lines.joined(separator: "\n")
   }
 
@@ -106,6 +136,31 @@ public enum CLIFormatter {
       for path in report.sampleErrorPaths {
         lines.append("  - \(path)")
       }
+    }
+    if !report.syncBlockers.isEmpty {
+      lines.append("Sync Blockers (\(report.syncBlockers.count)):")
+      for blocker in report.syncBlockers {
+        lines.append("  - [\(blocker.kind.rawValue)] \(blocker.relativePath): \(blocker.detail)")
+      }
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  /// Renders filename and path sync blockers as JSON or plain text.
+  public static func renderSyncBlockers(
+    _ blockers: [SyncBlocker],
+    rootPath: String,
+    json: Bool
+  ) -> String {
+    if json {
+      return encodeJSON(blockers)
+    }
+    guard !blockers.isEmpty else {
+      return "No sync-blocking filenames found under \(rootPath)."
+    }
+    var lines = ["Sync Blockers in \(rootPath) (\(blockers.count)):"]
+    for blocker in blockers {
+      lines.append("- [\(blocker.kind.rawValue)] \(blocker.relativePath): \(blocker.detail)")
     }
     return lines.joined(separator: "\n")
   }
@@ -158,10 +213,12 @@ public enum CLIFormatter {
 
   private static func formatDriveState(_ drive: DriveEngineState) -> [String] {
     let summary =
-      "Google Drive Engine: queue=\(drive.operationQueueSize), "
-      + "downloads=\(drive.allDownloads), "
-      + "upToDate=\(drive.changeIDsUpToDate), "
-      + "fetching=\(drive.fetchingChanges)"
+      drive.hasActivityState
+      ? "Google Drive Engine: queue=\(drive.operationQueueSize), "
+        + "downloads=\(drive.allDownloads), "
+        + "upToDate=\(drive.changeIDsUpToDate), "
+        + "fetching=\(drive.fetchingChanges)"
+      : "Google Drive Engine: activity state unavailable"
     var lines = [summary]
     if !drive.recentErrors.isEmpty {
       lines.append("Recent Drive Errors:")
@@ -189,7 +246,7 @@ public enum CLIFormatter {
       + "(\(percent)%, \(progress.activeJobCount) active job(s))"
   }
 
-  private static func formatBytes(_ bytes: Int64) -> String {
+  static func formatBytes(_ bytes: Int64) -> String {
     let value = Double(max(0, bytes))
     if value >= bytesPerGigabyte {
       return String(format: "%.1f GB", value / bytesPerGigabyte)
@@ -211,6 +268,7 @@ extension CLIRouter {
     case "domains": return domainsHelp(programName: programName)
     case "doctor": return doctorHelp(programName: programName)
     case "status": return statusHelp(programName: programName)
+    case "lint": return lintHelp(programName: programName)
     case "fix": return fixHelp(programName: programName)
     default: return mainHelp(programName: programName)
     }
@@ -234,6 +292,7 @@ extension CLIRouter {
       domains    List discovered FileProvider domains under ~/Library/CloudStorage
       doctor     Run read-only FileProvider, FSEvents, and snapshot diagnostics
       status     Monitor per-folder upload status (default interval: \(defaultWatchIntervalSeconds)s)
+      lint       Scan a folder for filenames and paths that block cloud sync
       fix        Preview or execute a safe, verified repair (defaults to --dry-run)
 
     Use '\(programName) <command> --help' for command-specific named options.
@@ -288,6 +347,16 @@ extension CLIRouter {
     )
   }
 
+  private static func lintHelp(programName: String) -> String {
+    helpSection(
+      usage: "\(programName) lint --path <dir> [--json]",
+      summary: "Scan a folder for filenames and paths that block cloud synchronization.",
+      options: """
+          --path <dir>       Target directory to scan for sync-blocking filenames (required)
+        """
+    )
+  }
+
   private static func fixHelp(programName: String) -> String {
     let actions = RepairAction.allCases.map(\.rawValue).joined(separator: "|")
     return helpSection(
@@ -298,7 +367,7 @@ extension CLIRouter {
       summary: "Preview or execute a safe, post-condition-verified repair.",
       options: """
           --action <name>    Repair action: \(actions) (required)
-          --path <dir>       Target directory (required for retrigger-untracked)
+          --path <dir>       Target directory (required for retrigger-untracked and evict-uploaded)
           --provider <id>    Provider identifier (required for restart-provider)
           --dry-run          Preview only without mutating host state (default: true unless --yes)
           --yes              Confirm execution of the planned repair (default: false)

@@ -4,11 +4,13 @@ import Foundation
 public enum GoogleDriveLogParser {
   private static let activityHeader = "Sync engine activity state:"
 
-  /// Parses the most recent `Sync engine activity state:` block from a `drive_fs.txt` log tail.
+  /// Parses the most recent `Sync engine activity state:` block from a `drive_fs.txt` log tail,
+  /// still returning `recentErrors` when the activity state block is absent or truncated.
   public static func parseSyncEngineState(_ logTail: String) -> DriveEngineState? {
+    let recentErrors = parseRecentErrors(logTail)
     let lines = logTail.split(whereSeparator: \.isNewline).map(String.init)
     guard let headerIndex = lines.lastIndex(where: { $0.contains(activityHeader) }) else {
-      return nil
+      return fallbackState(recentErrors: recentErrors)
     }
 
     var operationQueueSize: Int?
@@ -40,7 +42,9 @@ public enum GoogleDriveLogParser {
       let changeIDsUpToDate,
       let largestLocalChangeID,
       let fetchingChanges
-    else { return nil }
+    else {
+      return fallbackState(recentErrors: recentErrors)
+    }
 
     return DriveEngineState(
       operationQueueSize: operationQueueSize,
@@ -48,7 +52,20 @@ public enum GoogleDriveLogParser {
       changeIDsUpToDate: changeIDsUpToDate,
       largestLocalChangeID: largestLocalChangeID,
       fetchingChanges: fetchingChanges,
-      recentErrors: parseRecentErrors(logTail)
+      recentErrors: recentErrors
+    )
+  }
+
+  private static func fallbackState(recentErrors: [String]) -> DriveEngineState? {
+    guard !recentErrors.isEmpty else { return nil }
+    return DriveEngineState(
+      operationQueueSize: 0,
+      allDownloads: 0,
+      changeIDsUpToDate: true,
+      largestLocalChangeID: 0,
+      fetchingChanges: false,
+      recentErrors: recentErrors,
+      hasActivityState: false
     )
   }
 
@@ -65,12 +82,22 @@ public enum GoogleDriveLogParser {
 
   private static func parseKeyValue(_ line: String) -> (key: String, value: String)? {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
-    guard !trimmed.isEmpty, !trimmed.contains("Z"),
+    guard !trimmed.isEmpty, !startsWithISO8601Timestamp(trimmed),
       let sepIdx = trimmed.firstIndex(of: ":") ?? trimmed.firstIndex(of: "=")
     else { return nil }
     let key = trimmed[..<sepIdx].trimmingCharacters(in: .whitespaces)
     let value = trimmed[trimmed.index(after: sepIdx)...].trimmingCharacters(in: .whitespaces)
     return (key, value)
+  }
+
+  private static func startsWithISO8601Timestamp(_ text: String) -> Bool {
+    // Matches "YYYY-MM-DDT..." log line prefixes without rejecting metric values containing "Z".
+    let chars = Array(text.prefix(11))
+    guard chars.count == 11 else { return false }
+    return chars[0].isNumber && chars[1].isNumber && chars[2].isNumber && chars[3].isNumber
+      && chars[4] == "-" && chars[5].isNumber && chars[6].isNumber
+      && chars[7] == "-" && chars[8].isNumber && chars[9].isNumber
+      && chars[10] == "T"
   }
 
   private static func parseBool(_ raw: String) -> Bool? {

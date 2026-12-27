@@ -50,8 +50,15 @@ def _attention(text: str) -> mk_status.Reason:
     return mk_status.Reason(mk_status.NEEDS_ATTENTION, text)
 
 
+def _is_valid_executable_name(value: object) -> bool:
+    """Return True when `value` is a single safe executable filename."""
+    if not isinstance(value, str) or not value or "\x00" in value:
+        return False
+    return "/" not in value and "\\" not in value and value not in (".", "..")
+
+
 def check_settings(settings_file: Path) -> Checked:
-    """Validate that `settings_file` is format 1 with valid `python` and `script`."""
+    """Validate that `settings_file` is format 1 with valid `python`, `script`, and `cli_executable`."""
     document = _read_settings(settings_file)
     if document is None:
         return [("settings", "unreadable")], [
@@ -80,6 +87,15 @@ def check_settings(settings_file: Path) -> Checked:
                 "the settings name no absolute Python interpreter; re-run --mode install"
             )
         )
+    elif not Path(python).is_file():
+        rows.append(("python", "missing"))
+        reasons.append(
+            _attention(
+                "the settings name no Python interpreter that exists; re-run --mode install"
+            )
+        )
+    else:
+        rows.append(("python", "present"))
     script = document.get("script")
     if not isinstance(script, str) or "\x00" in script or not Path(script).is_file():
         rows.append(("script", "missing"))
@@ -90,4 +106,14 @@ def check_settings(settings_file: Path) -> Checked:
         )
     else:
         rows.append(("script", "present"))
+    cli_executable = document.get("cli_executable")
+    if not _is_valid_executable_name(cli_executable):
+        rows.append(("cli_executable", "invalid"))
+        reasons.append(
+            _attention(
+                "the settings name no valid CLI executable; re-run --mode install"
+            )
+        )
+    else:
+        rows.append(("cli_executable", "present"))
     return rows, reasons

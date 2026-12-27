@@ -42,29 +42,37 @@ Every CLI argument is a named option (positional arguments are rejected with exi
   active extension PIDs.
 - `cloudvitals doctor`: runs read-only health probes, including `fseventsd` vs.
   `fileproviderd` uptime desync checks, snapshot drift, stuck retries, a CPU watchdog for
-  runaway sync daemons, disabled FileProvider extension detection, and provider log
-  inspection.
+  runaway sync daemons, disabled FileProvider extension detection, recent
+  `com.apple.FileProvider` unified log errors, and provider log inspection.
 - `cloudvitals status --path <DIR>`: aggregates uploaded, uploading, untracked, excluded,
-  and error file counts alongside a local disk vs. cloud-only size breakdown per
-  subfolder, with optional continuous polling (`--watch --interval N`).
+  error, and sync-blocker file counts alongside a local disk vs. cloud-only size breakdown
+  per subfolder, with optional continuous polling (`--watch --interval N`).
+- `cloudvitals lint --path <DIR>`: scans a directory for sync-blocking filenames and paths
+  (illegal characters, trailing spaces or dots, overly long paths or components, and stray
+  AppleDouble `._*` files), exiting `0` when clean and `1` when blockers are found.
 - `cloudvitals fix --action <NAME>`: previews a repair plan by default (dry run), and only
-  executes and verifies post-conditions when `--yes` is explicitly passed.
+  executes and verifies post-conditions when `--yes` is explicitly passed. Supported actions
+  include `bounce-fileprovider`, `retrigger-untracked`, `evict-uploaded` (free up local SSD
+  space for verified-uploaded files), and `restart-provider`.
 
-### Menu-Bar Tray and 3-Tab Diagnostic Window (`CloudVitals.app`)
+### Dock App, Optional Menu-Bar Icon, and 3-Tab Diagnostic Window (`CloudVitals.app`)
 
-`CloudVitals.app` lives quietly in the macOS menu bar with a monochrome cloud and ECG
-template icon plus a live status dot (`green` healthy, `blue` syncing, `amber` warning,
-`red` error). Clicking the icon opens a concise popover showing overall health, active
-problems, a Start-at-login toggle, and a button to launch the on-demand 3-tab diagnostic
-window:
+`CloudVitals.app` runs as a normal macOS Dock app with a 3-tab diagnostic window and an
+optional monochrome cloud and ECG template icon in the menu bar with a live status dot
+(`green` healthy, `blue` syncing, `amber` warning, `red` error). Toggle **Menu-Bar Icon**
+in the Diagnostics window toolbar to show or hide the tray icon (or pass `--window` on
+launch to open straight to the window). When enabled, clicking the tray icon opens a
+concise popover showing overall health, active problems, a Start-at-login toggle, and a
+button to open the 3-tab diagnostic window:
 
-1. **Health**: live diagnostic findings (including CPU watchdog alerts and disabled
-   extension detection), `fseventsd` vs. `fileproviderd` uptime comparison, and active
-   transfer progress.
-2. **Folder Monitor**: per-subfolder upload state, local disk vs. cloud-only footprint, and
-   sample untracked or error file paths.
+1. **Health**: live diagnostic findings (including CPU watchdog alerts, disabled extension
+   detection, and recent `com.apple.FileProvider` unified log errors), `fseventsd` vs.
+   `fileproviderd` uptime comparison, and active transfer progress.
+2. **Folder Monitor**: per-subfolder upload state, local disk vs. cloud-only footprint,
+   sync-blocking filename alerts, and sample untracked or error file paths.
 3. **Guided Repair**: dry-run plan preview requiring explicit user confirmation before
-   running any repair action.
+   running any repair action, including **Evict Uploaded Files** to reclaim local SSD space
+   for verified-uploaded files.
 
 ## Provider Coverage
 
@@ -83,7 +91,7 @@ CloudVitals works with any standard Apple FileProvider domain under
 
 ## Safety Guarantees
 
-- **Read-only by default**: `domains`, `doctor`, and `status` never mutate user files or
+- **Read-only by default**: `domains`, `doctor`, `status`, and `lint` never mutate user files or
   system services; `fix` defaults to a dry-run preview unless `--yes` is supplied (and the
   GUI requires explicit confirmation in a preview sheet).
 - **Atomic installations and updates**: the CLI binary and app settings are staged in the
@@ -132,7 +140,7 @@ copy it onto your `PATH`).
 ### Homebrew (Planned)
 
 Portable, Developer ID signed and notarized builds are already supported by
-`python3 cloudvitals.py --mode bundle --portable-formula cloudvitals --secure-timestamp --notarize-profile <PROFILE>`.
+`python3 cloudvitals.py --mode bundle --bundle-out <dir> --portable-formula cloudvitals --secure-timestamp --notarize-profile <PROFILE>`.
 Once a public tap is published, installation will support both the CLI formula and the
 menu-bar app cask:
 
@@ -154,8 +162,12 @@ cloudvitals doctor
 # Inspect a synced folder's upload status and local vs. cloud-only breakdown
 cloudvitals status --path "$HOME/Library/CloudStorage/ExampleDrive/Projects"
 
-# Preview a repair plan without making changes
+# Scan a folder for filenames and paths that block cloud sync
+cloudvitals lint --path "$HOME/Library/CloudStorage/ExampleDrive/Projects"
+
+# Preview a repair plan without making changes (including safe eviction of uploaded files)
 cloudvitals fix --action bounce-fileprovider
+cloudvitals fix --action evict-uploaded --path "$HOME/Library/CloudStorage/ExampleDrive/Projects"
 ```
 
 For full CLI flags, exit codes, and bundler details, see

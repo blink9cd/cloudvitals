@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import io
 import json
+import plistlib
 import sys
 import tempfile
 import unittest
@@ -114,6 +115,11 @@ class ParserAndBootstrapTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(buf.getvalue().strip(), cloudvitals.load_layout().version)
 
+        direct = io.StringIO()
+        code = cloudvitals.main(["--mode", "version"], out=direct)
+        self.assertEqual(code, 0)
+        self.assertEqual(direct.getvalue().strip(), cloudvitals.load_layout().version)
+
 
 class OptionPairingTest(unittest.TestCase):
     """Invalid flag pairings exit 2 with a single ERROR line."""
@@ -210,14 +216,33 @@ class BundleModeTest(unittest.TestCase):
         )
 
     def test_bundle_options_local_vs_portable(self) -> None:
+        self.assertTrue(cloudvitals.ENTITLEMENTS_FILE.is_file())
+        entitlements_doc = plistlib.loads(cloudvitals.ENTITLEMENTS_FILE.read_bytes())
+        self.assertIs(
+            entitlements_doc.get("com.apple.security.automation.apple-events"), True
+        )
+
         default_opts = cloudvitals.bundle_options()
         self.assertIs(default_opts, cloudvitals.DEFAULT_BUNDLE_OPTIONS)
         self.assertTrue(default_opts.hardened_runtime)
+        self.assertEqual(default_opts.automation_prompt, cloudvitals.AUTOMATION_PROMPT)
+        self.assertEqual(default_opts.entitlements, cloudvitals.ENTITLEMENTS_FILE)
+        self.assertIn("restart-provider", cloudvitals.AUTOMATION_PROMPT)
+        self.assertEqual(
+            default_opts.plist_extra,
+            {
+                "CFBundleIconFile": app_icon.ICON_FILE_KEY,
+                "LSUIElement": False,
+            },
+        )
 
         portable_opts = cloudvitals.bundle_options(
             portable_formula="cloudvitals", secure_timestamp=True
         )
         self.assertTrue(portable_opts.secure_timestamp)
+        self.assertEqual(portable_opts.automation_prompt, cloudvitals.AUTOMATION_PROMPT)
+        self.assertEqual(portable_opts.entitlements, cloudvitals.ENTITLEMENTS_FILE)
+        self.assertIs(portable_opts.plist_extra["LSUIElement"], False)
         self.assertEqual(
             portable_opts.homebrew_runtime,
             {
@@ -229,6 +254,8 @@ class BundleModeTest(unittest.TestCase):
 
         ts_only = cloudvitals.bundle_options(secure_timestamp=True)
         self.assertTrue(ts_only.secure_timestamp)
+        self.assertEqual(ts_only.automation_prompt, cloudvitals.AUTOMATION_PROMPT)
+        self.assertEqual(ts_only.entitlements, cloudvitals.ENTITLEMENTS_FILE)
         self.assertIsNone(ts_only.homebrew_runtime)
 
     def test_bundle_default_signed_and_unsigned(self) -> None:
@@ -311,8 +338,26 @@ class InstallAndUninstallTest(unittest.TestCase):
 
     def test_install_delegates_to_mk_agent_install_app(self) -> None:
         kit = _make_host_kit(self)
+        fake_built = kit.home / "scratch" / "cloudvitals"
+        order: list[str] = []
+
+        def fake_build(*args: object, **kwargs: object) -> Path:
+            del args, kwargs
+            order.append("build_cli")
+            return fake_built
+
+        def fake_install_app(*args: object, **kwargs: object) -> int:
+            del args, kwargs
+            order.append("install_app")
+            return 0
+
         with (
-            mock.patch.object(mk_agent, "install_app", return_value=0) as install_mock,
+            mock.patch.object(
+                cloudvitals.cv_cli_bin, "build_cli_binary", side_effect=fake_build
+            ) as cli_build_mock,
+            mock.patch.object(
+                mk_agent, "install_app", side_effect=fake_install_app
+            ) as install_mock,
             mock.patch.object(
                 cloudvitals.cv_cli_bin, "install_cli_binary"
             ) as cli_install_mock,
@@ -322,12 +367,17 @@ class InstallAndUninstallTest(unittest.TestCase):
                 host=kit.host,
             )
         self.assertEqual(code, 0)
+        self.assertEqual(order, ["build_cli", "install_app"])
+        cli_build_mock.assert_called_once_with(
+            kit.host, kit.layout, cloudvitals.package_dir(kit.host)
+        )
         install_mock.assert_called_once()
         cli_install_mock.assert_called_once_with(
             kit.host,
             kit.layout,
             cloudvitals.package_dir(kit.host),
             kit.home / ".local" / "bin",
+            built=fake_built,
         )
         plan = install_mock.call_args.args[3]
         self.assertIsInstance(plan, mk_agent.AppInstall)
@@ -337,6 +387,24 @@ class InstallAndUninstallTest(unittest.TestCase):
         self.assertEqual(decoded["python"], "/usr/bin/python3")
         self.assertEqual(decoded["cli_executable"], "cloudvitals")
         self.assertEqual(decoded["script"], str(kit.host.script.resolve()))
+
+    def test_install_cli_build_failure_skips_install_app(self) -> None:
+        kit = _make_host_kit(self)
+        with (
+            mock.patch.object(
+                cloudvitals.cv_cli_bin,
+                "build_cli_binary",
+                side_effect=mk_bundle.BuildFailed("cli compile failed"),
+            ),
+            mock.patch.object(mk_agent, "install_app") as install_mock,
+        ):
+            code = cloudvitals.main(
+                ["--mode", "install", "--python", "/usr/bin/python3"],
+                host=kit.host,
+            )
+        self.assertEqual(code, 1)
+        install_mock.assert_not_called()
+        self.assertIn("ERROR: cli compile failed", kit.err.getvalue())
 
     def test_install_refuses_relative_python(self) -> None:
         kit = _make_host_kit(self)
@@ -372,10 +440,33 @@ class InstallAndUninstallTest(unittest.TestCase):
 
     def test_uninstall_delegates_to_mk_agent_uninstall_app(self) -> None:
         kit = _make_host_kit(self)
-        with mock.patch.object(mk_agent, "uninstall_app") as uninstall_mock:
+        with (
+            mock.patch.object(mk_agent, "uninstall_app") as uninstall_mock,
+            mock.patch.object(
+                cloudvitals.cv_cli_bin, "remove_cli_binary"
+            ) as remove_cli_mock,
+        ):
             code = cloudvitals.main(["--mode", "uninstall"], host=kit.host)
         self.assertEqual(code, 0)
         uninstall_mock.assert_called_once()
+        remove_cli_mock.assert_called_once_with(
+            kit.host, kit.layout, kit.home / ".local" / "bin"
+        )
+
+    def test_main_honors_out_parameter_in_hosted_modes(self) -> None:
+        kit = _make_host_kit(self)
+        custom_out = io.StringIO()
+        with mock.patch.object(
+            cloudvitals.mk_status, "check_switch", return_value=(True, [], [])
+        ):
+            code = cloudvitals.main(
+                ["--mode", "status", "--format", "json"],
+                host=kit.host,
+                out=custom_out,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(custom_out.getvalue())["verdict"], "off")
+        self.assertEqual(kit.out.getvalue(), "")
 
 
 class RealHostTest(unittest.TestCase):

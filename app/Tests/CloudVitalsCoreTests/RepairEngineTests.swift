@@ -65,6 +65,7 @@ private final class FakeFileSystem: FileSystemScanning, @unchecked Sendable {
   func scanFolder(at path: String) throws -> [FileSyncMetadata] { scanEntries }
   func availableCapacityBytes(at path: String) throws -> Int64 { availableBytes }
   func fileExists(at path: String) -> Bool { existingPaths.contains(path) }
+  func evictItem(at path: String) throws {}
 
   func itemMetadata(at path: String) throws -> FileSyncMetadata {
     if var queue = metadataSequence[path], !queue.isEmpty {
@@ -254,7 +255,7 @@ private func makeEngine(
   let plan = try engine.buildPlan(
     request: RepairRequest(action: .retriggerUntracked, targetPath: target, keepStaging: false)
   )
-  #expect(plan.affectedPaths == ["\(target)/Docs", "\(target)/Photos"])
+  #expect(plan.affectedPaths == ["\(target)/Docs/b.pdf", "\(target)/Photos/a.jpg"])
   let staging = try #require(plan.stagingPath)
   #expect(staging.hasPrefix("/Volumes/Test/CloudVitals-Staging-1700000000-"))
   #expect(staging.count == "/Volumes/Test/CloudVitals-Staging-1700000000-".count + 8)
@@ -292,7 +293,7 @@ private func makeEngine(
   fileSystem.cloneError = TestSeamError(message: "EXDEV")
   let cloneFail = engine.execute(plan: keepPlan, dryRun: false)
   #expect(cloneFail.status == .failed)
-  #expect(cloneFail.preservedStagingPath == keepPlan.stagingPath)
+  #expect(cloneFail.preservedStagingPath == nil)
 
   fileSystem.existingPaths.removeAll()
   fileSystem.cloneError = nil
@@ -307,10 +308,8 @@ private func makeEngine(
 
 @Test func restartProviderAppleScriptAndSigtermFallback() throws {
   let adapter = FakeAdapter(
-    providerID: "google-drive",
-    displayName: "Google Drive",
-    applicationName: "Google Drive",
-    extensionProcessName: "GoogleDriveFPExt"
+    providerID: "google-drive", displayName: "Google Drive",
+    applicationName: "Google Drive", extensionProcessName: "GoogleDriveFPExt"
   )
   let runner = FakeRunner()
   let processes = FakeProcesses()
@@ -333,6 +332,7 @@ private func makeEngine(
   )
   processes.snapshotsQueue = [
     .success([ProcessSnapshot(pid: 300, elapsedSeconds: 90, command: "GoogleDriveFPExt")]),
+    .success([]),
     .success([ProcessSnapshot(pid: 400, elapsedSeconds: 1, command: "Google Drive")]),
   ]
   runner.results = [
@@ -344,6 +344,7 @@ private func makeEngine(
 
   processes.snapshotsQueue = [
     .success([ProcessSnapshot(pid: 400, elapsedSeconds: 90, command: "GoogleDriveFPExt")]),
+    .success([]),
     .success([ProcessSnapshot(pid: 500, elapsedSeconds: 1, command: "GoogleDriveFPExt")]),
   ]
   runner.results = [
@@ -357,10 +358,8 @@ private func makeEngine(
 
 @Test func restartProviderFailurePaths() throws {
   let adapter = FakeAdapter(
-    providerID: "google-drive",
-    displayName: "Google Drive",
-    applicationName: "Google Drive",
-    extensionProcessName: "GoogleDriveFPExt"
+    providerID: "google-drive", displayName: "Google Drive",
+    applicationName: "Google Drive", extensionProcessName: "GoogleDriveFPExt"
   )
   let runner = FakeRunner()
   let processes = FakeProcesses()

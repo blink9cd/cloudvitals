@@ -4,6 +4,7 @@ import Foundation
 public enum DiagnosticsEngine {
   private static let highCPUWarningThreshold = 80.0
   private static let highCPUErrorThreshold = 150.0
+  private static let fsEventsToleranceSeconds = 2
 
   /// Evaluates collected snapshots and returns a severity-sorted `DiagnosticReport`.
   public static func evaluate(
@@ -13,31 +14,35 @@ public enum DiagnosticsEngine {
     dumpSummary: DumpSummary?,
     driveState: DriveEngineState?,
     targetPath: String? = nil,
-    extensions: [ExtensionStatus] = []
+    extensions: [ExtensionStatus] = [],
+    recentFileProviderErrors: [String] = [],
+    currentUID: UInt32? = nil,
+    degradedProbes: [String] = [],
+    extraFindings: [DiagnosticFinding] = []
   ) -> DiagnosticReport {
-    var findings: [DiagnosticFinding] = []
+    var findings: [DiagnosticFinding] = extraFindings
     let primaryDomainID = domains.first?.id
 
-    let staleFinding = staleFSEventsFinding(from: processes)
-    if let staleFinding {
+    if let staleFinding = staleFSEventsFinding(from: processes, currentUID: currentUID) {
       findings.append(staleFinding)
     }
 
-    findings.append(contentsOf: highCPUFindings(from: processes))
+    findings.append(contentsOf: highCPUFindings(from: processes, currentUID: currentUID))
     findings.append(contentsOf: disabledExtensionFindings(from: extensions))
+    findings.append(contentsOf: offlineProviderFindings(from: domains))
 
+    let driftDomainID = matchingDomainID(forPath: targetPath, in: domains) ?? primaryDomainID
     if let driftFinding = snapshotDriftFinding(
       snapshotCheck: snapshotCheck,
-      staleFSEvents: staleFinding != nil,
-      domainID: primaryDomainID,
+      domainID: driftDomainID,
       targetPath: targetPath
     ) {
       findings.append(driftFinding)
     }
 
-    if let retryFinding = stuckRetryFinding(dumpSummary: dumpSummary, domainID: primaryDomainID) {
-      findings.append(retryFinding)
-    }
+    findings.append(
+      contentsOf: stuckRetryFindings(dumpSummary: dumpSummary, fallbackDomainID: primaryDomainID)
+    )
 
     if let syncFinding = activeSyncFinding(dumpSummary: dumpSummary, driveState: driveState) {
       findings.append(syncFinding)
@@ -65,7 +70,10 @@ public enum DiagnosticsEngine {
       domains: domains,
       findings: sortedFindings,
       transferProgress: dumpSummary?.transferProgress,
-      driveState: driveState
+      domainTransferProgress: dumpSummary?.domainTransferProgress ?? [:],
+      driveState: driveState,
+      recentFileProviderErrors: recentFileProviderErrors,
+      degradedProbes: degradedProbes
     )
   }
 
@@ -73,21 +81,37 @@ public enum DiagnosticsEngine {
   public static func posixShellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
   }
+}
+
+extension DiagnosticsEngine {
+  private static func matchesUserUID(_ process: ProcessSnapshot, currentUID: UInt32?) -> Bool {
+    guard let currentUID, let processUID = process.uid else { return true }
+    return processUID == currentUID
+  }
 
   private static func findProcess(
     named name: String,
-    in processes: [ProcessSnapshot]
+    in processes: [ProcessSnapshot],
+    requiredUID: UInt32? = nil
   ) -> ProcessSnapshot? {
-    processes.first { $0.command.split(separator: "/").last == Substring(name) }
+    processes.first { process in
+      guard process.command.split(separator: "/").last == Substring(name) else { return false }
+      return matchesUserUID(process, currentUID: requiredUID)
+    }
   }
 
   private static func staleFSEventsFinding(
-    from processes: [ProcessSnapshot]
+    from processes: [ProcessSnapshot],
+    currentUID: UInt32?
   ) -> DiagnosticFinding? {
     guard
-      let fileProvider = findProcess(named: "fileproviderd", in: processes),
-      let fsEvents = findProcess(named: "fseventsd", in: processes),
-      fsEvents.elapsedSeconds < fileProvider.elapsedSeconds
+      let fileProvider = findProcess(
+        named: "fileproviderd",
+        in: processes,
+        requiredUID: currentUID
+      ),
+      let fsEvents = findProcess(named: "fseventsd", in: processes, requiredUID: 0),
+      fsEvents.elapsedSeconds + fsEventsToleranceSeconds < fileProvider.elapsedSeconds
     else {
       return nil
     }
@@ -106,20 +130,48 @@ public enum DiagnosticsEngine {
     )
   }
 
+  private static func matchingDomainID(
+    forPath targetPath: String?,
+    in domains: [DomainInfo]
+  ) -> String? {
+    guard let targetPath, !targetPath.isEmpty else { return nil }
+    let normalizedTarget = URL(fileURLWithPath: targetPath).standardizedFileURL.path
+    return domains.first { domain in
+      guard !domain.mountPath.isEmpty else { return false }
+      let normalizedMount = URL(fileURLWithPath: domain.mountPath).standardizedFileURL.path
+      return normalizedTarget == normalizedMount
+        || normalizedTarget.hasPrefix(normalizedMount + "/")
+    }?.id
+  }
+
+  private static func offlineProviderFindings(from domains: [DomainInfo]) -> [DiagnosticFinding] {
+    domains.compactMap { domain in
+      guard domain.extensionPID == nil else { return nil }
+      return DiagnosticFinding(
+        id: "provider-offline-\(domain.id)",
+        code: .providerOffline,
+        severity: .warning,
+        title: "Provider extension offline: \(domain.displayName)",
+        detail:
+          "No running FileProvider extension process was detected for domain \(domain.displayName) "
+          + "(\(domain.id)).",
+        domainID: domain.id
+      )
+    }
+  }
+
   private static func snapshotDriftFinding(
     snapshotCheck: SnapshotCheckResult?,
-    staleFSEvents: Bool,
     domainID: String?,
     targetPath: String?
   ) -> DiagnosticFinding? {
     guard let check = snapshotCheck else { return nil }
-    guard check.diskToFSSnapshotFailedCount > 0 || check.fsToFPSnapshotFailedCount > 0 else {
-      return nil
-    }
     let hasUntrackedPaths =
       !check.onDiskNotInFSSnapshotPaths.isEmpty || !check.untrackedShouldBePaths.isEmpty
-    let isSevere = (check.diskToFSSnapshotFailedCount > 0 && staleFSEvents) || hasUntrackedPaths
-    let severity: Severity = isSevere ? .error : .warning
+    guard hasUntrackedPaths || check.fsToFPSnapshotFailedCount > 0 else {
+      return nil
+    }
+    let severity: Severity = hasUntrackedPaths ? .error : .warning
     let pathArg = targetPath.map(posixShellQuote) ?? "<folder>"
     let detail =
       "Snapshot check failed on \(check.diskToFSSnapshotFailedCount)/\(check.diskToFSSnapshotTotalCount) "
@@ -137,22 +189,38 @@ public enum DiagnosticsEngine {
     )
   }
 
-  private static func stuckRetryFinding(
+  private static func stuckRetryFindings(
     dumpSummary: DumpSummary?,
-    domainID: String?
-  ) -> DiagnosticFinding? {
-    guard let retries = dumpSummary?.stuckRetries, !retries.isEmpty else { return nil }
-    let preview = retries.prefix(3)
-      .map { "\($0.identifier) (\($0.reason))" }
-      .joined(separator: ", ")
-    return DiagnosticFinding(
-      id: "stuck-retry",
-      code: .stuckRetry,
-      severity: .warning,
-      title: "Stuck FileProvider retry entries",
-      detail: "\(retries.count) wedged retry item(s) detected: \(preview).",
-      domainID: domainID
-    )
+    fallbackDomainID: String?
+  ) -> [DiagnosticFinding] {
+    guard let retries = dumpSummary?.stuckRetries, !retries.isEmpty else { return [] }
+    var grouped: [(domainID: String?, items: [StuckRetryItem])] = []
+    var indexByKey: [String: Int] = [:]
+    for item in retries {
+      let resolvedDomain = item.domainID ?? fallbackDomainID
+      let key = resolvedDomain ?? ""
+      if let idx = indexByKey[key] {
+        grouped[idx].items.append(item)
+      } else {
+        indexByKey[key] = grouped.count
+        grouped.append((resolvedDomain, [item]))
+      }
+    }
+    return grouped.map { group in
+      let preview = group.items.prefix(3)
+        .map { "\($0.identifier) (\($0.reason))" }
+        .joined(separator: ", ")
+      let suffix = group.domainID.map { "-\($0)" } ?? ""
+      let findingID = grouped.count == 1 ? "stuck-retry" : "stuck-retry\(suffix)"
+      return DiagnosticFinding(
+        id: findingID,
+        code: .stuckRetry,
+        severity: .warning,
+        title: "Stuck FileProvider retry entries",
+        detail: "\(group.items.count) wedged retry item(s) detected: \(preview).",
+        domainID: group.domainID
+      )
+    }
   }
 
   private static func activeSyncFinding(
@@ -174,9 +242,13 @@ public enum DiagnosticsEngine {
     )
   }
 
-  private static func highCPUFindings(from processes: [ProcessSnapshot]) -> [DiagnosticFinding] {
+  private static func highCPUFindings(
+    from processes: [ProcessSnapshot],
+    currentUID: UInt32?
+  ) -> [DiagnosticFinding] {
     var results: [DiagnosticFinding] = []
     for process in processes {
+      guard matchesUserUID(process, currentUID: currentUID) else { continue }
       guard process.cpuPercent >= highCPUWarningThreshold else { continue }
       guard let lastComponent = process.command.split(separator: "/").last else { continue }
       let processName = String(lastComponent)

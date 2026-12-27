@@ -14,9 +14,10 @@ private enum CloudVitalsCLI {
     let programName = URL(fileURLWithPath: rawProgram).lastPathComponent
     let arguments = Array(CommandLine.arguments.dropFirst())
 
+    let wantsJSON = arguments.contains("--json")
     switch CLIRouter.parse(arguments: arguments) {
     case .failure(let error):
-      writeStderr("\(error.message)\n")
+      emitError(error.message, json: wantsJSON)
       return exitUsageError
     case .success(let command):
       return dispatch(command, programName: programName)
@@ -25,6 +26,7 @@ private enum CloudVitalsCLI {
 
   private static func dispatch(_ command: CLICommand, programName: String) -> Int32 {
     let service = CloudVitalsService()
+    let wantsJSON = commandWantsJSON(command)
     do {
       switch command {
       case .help(let topic):
@@ -42,15 +44,30 @@ private enum CloudVitalsCLI {
           intervalSeconds: intervalSeconds,
           json: json
         )
+      case .lint(let path, let json):
+        return try runLint(service: service, path: path, json: json)
       case .fix(let request, let dryRun, let json):
         return try runFix(service: service, request: request, dryRun: dryRun, json: json)
       }
     } catch let repairError as RepairError {
-      writeStderr("Repair validation error: \(describeRepairError(repairError))\n")
+      emitError("Repair validation error: \(repairError.localizedDescription)", json: wantsJSON)
       return exitUsageError
     } catch {
-      writeStderr("Error: \(error)\n")
+      emitError("Error: \(error.localizedDescription)", json: wantsJSON)
       return exitFailure
+    }
+  }
+
+  private static func commandWantsJSON(_ command: CLICommand) -> Bool {
+    switch command {
+    case .help:
+      return false
+    case .domains(let json),
+      .doctor(_, _, let json),
+      .status(_, _, _, let json),
+      .lint(_, let json),
+      .fix(_, _, let json):
+      return json
     }
   }
 
@@ -86,13 +103,26 @@ private enum CloudVitalsCLI {
 
     while true {
       let report = try service.inspectFolder(path: path)
-      if !json {
+      if json {
+        print(CLIFormatter.encodeCompactJSON(report))
+      } else {
         print("--- \(ISO8601DateFormatter().string(from: service.clock.now())) ---")
+        print(CLIFormatter.renderFolderStatus(report, json: false))
       }
-      print(CLIFormatter.renderFolderStatus(report, json: json))
       fflush(stdout)
       service.clock.sleep(seconds: Double(intervalSeconds))
     }
+  }
+
+  private static func runLint(
+    service: CloudVitalsService,
+    path: String,
+    json: Bool
+  ) throws -> Int32 {
+    let expandedPath = service.resolvedPath(for: path)
+    let blockers = try service.lintFolder(path: path)
+    print(CLIFormatter.renderSyncBlockers(blockers, rootPath: expandedPath, json: json))
+    return blockers.isEmpty ? exitSuccess : exitFailure
   }
 
   private static func runFix(
@@ -107,22 +137,11 @@ private enum CloudVitalsCLI {
     return outcome.status == .failed ? exitFailure : exitSuccess
   }
 
-  private static func describeRepairError(_ error: RepairError) -> String {
-    switch error {
-    case .missingTargetPath:
-      return "Missing required --path option."
-    case .pathOutsideCloudStorage(let path):
-      return "Path '\(path)' is outside ~/Library/CloudStorage."
-    case .nothingUntracked(let path):
-      return "No untracked files were found under '\(path)'."
-    case .insufficientDiskSpace(let required, let available):
-      return "Insufficient disk space: \(available) bytes available, \(required) bytes required."
-    case .missingProviderID:
-      return "Missing required --provider option."
-    case .unknownProvider(let providerID):
-      return "Unknown provider '\(providerID)'."
-    case .processNotFound(let name):
-      return "Required process '\(name)' is not currently running."
+  private static func emitError(_ message: String, json: Bool) {
+    if json {
+      writeStderr("\(CLIFormatter.encodeErrorJSON(message))\n")
+    } else {
+      writeStderr("\(message)\n")
     }
   }
 

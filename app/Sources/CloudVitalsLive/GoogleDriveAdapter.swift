@@ -1,4 +1,5 @@
 import CloudVitalsCore
+import Darwin
 import Foundation
 
 /// Google Drive for Desktop adapter reading sync engine telemetry from `drive_fs.txt`.
@@ -34,18 +35,29 @@ public struct GoogleDriveAdapter: ProviderAdapter {
     self.tailByteLimit = max(1_024, tailByteLimit)
   }
 
-  /// Reads the tail of `drive_fs.txt` and parses the most recent sync engine activity state.
+  /// Reads the tail of `drive_fs.txt` safely (`O_NOFOLLOW`) and parses the most recent sync engine state.
   public func readEngineState() throws -> DriveEngineState? {
-    guard FileManager.default.fileExists(atPath: logFilePath) else {
-      return nil
+    let fileDescriptor = Darwin.open(logFilePath, O_RDONLY | O_NOFOLLOW)
+    guard fileDescriptor >= 0 else {
+      let code = errno
+      if code == ENOENT || code == ELOOP {
+        return nil
+      }
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }
-    let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: logFilePath))
+    let handle = FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: true)
     defer { try? handle.close() }
 
     let fileSize = try handle.seekToEnd()
     let offset = fileSize > tailByteLimit ? (fileSize - tailByteLimit) : 0
     try handle.seek(toOffset: offset)
-    let data = try handle.readToEnd() ?? Data()
+    let rawData = try handle.readToEnd() ?? Data()
+    let data: Data
+    if offset > 0, let newlineIndex = rawData.firstIndex(of: 0x0A) {
+      data = rawData.suffix(from: rawData.index(after: newlineIndex))
+    } else {
+      data = rawData
+    }
     // Lossy UTF-8 decoding preserves the log tail when seeking mid-codepoint.
     // swiftlint:disable:next optional_data_string_conversion
     let logTail = String(decoding: data, as: UTF8.self)

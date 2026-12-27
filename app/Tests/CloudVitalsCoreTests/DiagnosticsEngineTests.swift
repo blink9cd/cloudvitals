@@ -142,6 +142,8 @@ private func makeDomain(id: String = "com.example.drive") -> DomainInfo {
   let check = SnapshotCheckResult(
     diskToFSSnapshotFailedCount: 2,
     diskToFSSnapshotTotalCount: 20,
+    fsToFPSnapshotFailedCount: 1,
+    fsToFPSnapshotTotalCount: 20,
     succeeded: false
   )
 
@@ -155,7 +157,7 @@ private func makeDomain(id: String = "com.example.drive") -> DomainInfo {
 
   #expect(report.overallSeverity == .error)
   #expect(report.findings.map(\.code) == [.staleFSEvents, .snapshotDrift])
-  #expect(report.findings.allSatisfy { $0.severity == .error })
+  #expect(report.findings.map(\.severity) == [.error, .warning])
 }
 
 @Test func stuckRetriesEmitWarningAndSortAfterErrors() {
@@ -246,4 +248,28 @@ private func makeDomain(id: String = "com.example.drive") -> DomainInfo {
   #expect(report.findings.count == 1)
   #expect(report.findings[0].severity == .error)
   #expect(report.findings[0].domainID == nil)
+}
+
+@Test func diskToFSMtimeMismatchWithoutUntrackedPathsIsHealthy() {
+  let check = SnapshotCheckResult(
+    diskToFSSnapshotFailedCount: 2,
+    diskToFSSnapshotTotalCount: 20,
+    fsToFPSnapshotFailedCount: 0,
+    fsToFPSnapshotTotalCount: 20,
+    onDiskNotInFSSnapshotPaths: [],
+    untrackedShouldBePaths: [],
+    succeeded: false
+  )
+
+  let report = DiagnosticsEngine.evaluate(
+    processes: [],
+    domains: [makeDomain()],
+    snapshotCheck: check,
+    dumpSummary: nil,
+    driveState: nil
+  )
+
+  #expect(report.overallSeverity == .ok)
+  #expect(report.light == .good)
+  #expect(report.findings.map(\.code) == [.healthy])
 }

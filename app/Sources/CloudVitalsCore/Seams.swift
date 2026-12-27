@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Output captured from a bounded subprocess execution.
@@ -49,16 +50,34 @@ public protocol FileSystemScanning: Sendable {
   func createDirectory(at path: String) throws
   /// Removes the file or directory at `path`.
   func removeItem(at path: String) throws
+  /// Evicts the local copy of a verified-uploaded ubiquitous item to reclaim disk space.
+  func evictItem(at path: String) throws
   /// Returns whether a file or directory currently exists at `path`.
   func fileExists(at path: String) -> Bool
+  /// Returns whether `pathA` and `pathB` reside on the same filesystem volume (`st_dev`).
+  func sameVolume(pathA: String, pathB: String) -> Bool
+}
+
+extension FileSystemScanning {
+  /// Default implementation assuming same-volume storage for test doubles.
+  public func sameVolume(pathA: String, pathB: String) -> Bool {
+    true
+  }
 }
 
 /// Seam for inspecting running processes and sending POSIX signals.
 public protocol ProcessInspecting: Sendable {
+  /// Current user's UID used to scope per-user daemon and extension process matches.
+  var currentUID: UInt32 { get }
   /// Returns a snapshot of running processes with their PIDs, uptimes, and commands.
   func listProcesses() throws -> [ProcessSnapshot]
   /// Sends a POSIX signal (for example, `SIGTERM`) to `pid`.
   func sendSignal(_ signal: Int32, to pid: Int32) throws
+}
+
+extension ProcessInspecting {
+  /// Default UID derived from the current process via `Darwin.getuid()`.
+  public var currentUID: UInt32 { Darwin.getuid() }
 }
 
 /// Seam for deterministic time reads and polling delays during tests.
