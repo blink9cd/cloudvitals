@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """cloudvitals: installer, bundler, and status CLI for CloudVitals.
 
-Modes: ``version``, ``bundle``, ``install``, ``uninstall``, and ``status``.
+Modes: ``version``, ``bundle``, ``install``, ``uninstall``, ``status``, ``enable``,
+and ``disable``.
 Reuses ``menubar_kit`` and ``signed_app`` for SwiftPM release
 builds, ``AppIcon.icns`` generation from ``icon/`` SVGs, code signing, notarization,
 LaunchAgent installation, and status reporting.
@@ -15,7 +16,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, TextIO
@@ -77,11 +78,20 @@ import mk_agent  # noqa: E402 - as above
 import mk_bundle  # noqa: E402 - as above
 import mk_layout  # noqa: E402 - as above
 import mk_status  # noqa: E402 - as above
+import mk_switch  # noqa: E402 - as above
 import sa_notarize  # noqa: E402 - as above
 import scratch_layout  # noqa: E402 - as above
 import stdio_utf8  # noqa: E402 - as above
 
-MODES: Final = ("version", "bundle", "install", "uninstall", "status")
+MODES: Final = (
+    "version",
+    "bundle",
+    "install",
+    "uninstall",
+    "status",
+    "enable",
+    "disable",
+)
 FORMATS: Final = ("table", "json")
 ENTRY_SCRIPT: Final = Path(__file__).resolve()
 LAYOUT_FILE: Final = _HERE / "layout.json"
@@ -117,7 +127,8 @@ EPILOG: Final = (
     "Exit codes: 0 done or, for status, healthy/off; 1 build, sign, notarize, "
     "launchd, or filesystem failure, or, for status, needs attention; 2 usage error, "
     "refused, or, for status, cannot judge (including not installed); 75 status "
-    "launchctl or codesign call timed out; version always exits 0."
+    "launchctl or codesign call timed out; for enable and disable, 0 switched and "
+    "2 could not; version exits 0 when given no foreign options."
 )
 
 
@@ -158,19 +169,14 @@ DEFAULT_BUNDLE_OPTIONS: Final[mk_bundle.BundleOptions] = mk_bundle.BundleOptions
     automation_prompt=AUTOMATION_PROMPT,
     entitlements=ENTITLEMENTS_FILE,
     plist_extra=MappingProxyType(
-        {
-            "CFBundleIconFile": app_icon.ICON_FILE_KEY,
-            "LSUIElement": False,
-        }
+        {"CFBundleIconFile": app_icon.ICON_FILE_KEY, "LSUIElement": True}
     ),
     resources=icon_resources,
 )
 
 
 def bundle_options(
-    *,
-    portable_formula: str | None = None,
-    secure_timestamp: bool = False,
+    *, portable_formula: str | None = None, secure_timestamp: bool = False
 ) -> mk_bundle.BundleOptions:
     """Return `BundleOptions` for local or portable notarizable builds."""
     if portable_formula is None and not secure_timestamp:
@@ -184,12 +190,8 @@ def bundle_options(
             "script_rel": PORTABLE_SCRIPT_REL,
         }
     )
-    return mk_bundle.BundleOptions(
-        hardened_runtime=True,
-        automation_prompt=DEFAULT_BUNDLE_OPTIONS.automation_prompt,
-        entitlements=DEFAULT_BUNDLE_OPTIONS.entitlements,
-        plist_extra=DEFAULT_BUNDLE_OPTIONS.plist_extra,
-        resources=icon_resources,
+    return dataclasses.replace(
+        DEFAULT_BUNDLE_OPTIONS,
         secure_timestamp=secure_timestamp,
         homebrew_runtime=runtime,
     )
@@ -197,9 +199,7 @@ def bundle_options(
 
 def agent_environment(home: Path, fstab: Path | None) -> dict[str, str]:
     """Return extra LaunchAgent environment variables beside PATH."""
-    if fstab is None:
-        return {}
-    return scratch_layout.launchd_environment(home, fstab)
+    return {} if fstab is None else scratch_layout.launchd_environment(home, fstab)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -222,7 +222,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bundle-out",
         type=Path,
-        default=None,
         metavar="DIR",
         help="for --mode bundle: output directory for CloudVitals.app",
     )
@@ -234,7 +233,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--portable-formula",
-        default=None,
         metavar="FORMULA",
         help="for --mode bundle: emit homebrew-runtime.json for FORMULA",
     )
@@ -246,26 +244,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--notarize-profile",
-        default=None,
         metavar="PROFILE",
         help="for --mode bundle: notarize, staple, verify, and zip using PROFILE",
     )
     parser.add_argument(
         "--signing-config",
-        default=None,
         metavar="FILE",
         help="for --mode bundle: signing config outside checkout; unset means ~/.config/swift_gate/signing.toml",
     )
     parser.add_argument(
         "--python",
-        default=None,
         metavar="PATH",
         help="for --mode install: absolute Python path; if omitted, uses running interpreter",
     )
     parser.add_argument(
         "--cli-bin-dir",
         type=Path,
-        default=None,
         metavar="DIR",
         help=(
             "for --mode install, uninstall, and status: directory for the "
@@ -282,14 +276,15 @@ def _check_pairing(args: argparse.Namespace) -> None:
             raise UsageError("CLI options must not contain NUL bytes")
     if args.mode == "bundle" and args.bundle_out is None:
         raise UsageError("--mode bundle needs --bundle-out")
-    if args.mode != "bundle" and (
-        args.bundle_out is not None
-        or args.sign is not None
-        or args.portable_formula is not None
-        or bool(args.secure_timestamp)
-        or args.notarize_profile is not None
-        or args.signing_config is not None
-    ):
+    bundle_opts = (
+        args.bundle_out,
+        args.sign,
+        args.portable_formula,
+        args.secure_timestamp,
+        args.notarize_profile,
+        args.signing_config,
+    )
+    if args.mode != "bundle" and any(v is not None for v in bundle_opts):
         raise UsageError(
             "--bundle-out, --sign/--no-sign, --portable-formula, --secure-timestamp, "
             "--notarize-profile, and --signing-config are for --mode bundle only"
@@ -413,19 +408,28 @@ def _run_install(
 
 
 def _run_status(
-    host: app_host.Host,
-    layout: mk_layout.Layout,
-    form: str,
-    cli_bin_dir: Path | None,
+    host: app_host.Host, layout: mk_layout.Layout, form: str, cli_bin_dir: Path | None
 ) -> int:
     """Print the tray and CLI health report in `form` and return its exit code."""
     report = gather_status(host, layout, cli_bin_dir)
-    if form == "json":
-        print(mk_status.report_json(report), file=host.out)
-    else:
-        for line in mk_status.format_lines(report):
-            print(line, file=host.out)
+    lines = (
+        (mk_status.report_json(report),)
+        if form == "json"
+        else mk_status.format_lines(report)
+    )
+    for line in lines:
+        print(line, file=host.out)
     return report.exit_code
+
+
+def _run_switch(source: Callable[[], app_host.Host], *, on: bool) -> int:
+    """Switch the app's own LaunchAgent on or off; 0 switched, 2 could not."""
+    try:
+        host = source()
+        layout = load_layout()
+    except (ValueError, launchd_agent.LaunchdError, OSError) as error:
+        return mk_switch.report_unbuilt(tool=TOOL_NAME, on=on, error=error)
+    return mk_switch.switch_own(host, layout, tool=TOOL_NAME, on=on)
 
 
 def _run_hosted(args: argparse.Namespace, host: app_host.Host) -> int:
@@ -468,7 +472,9 @@ def main(
     built: list[app_host.Host] = []
 
     def source() -> app_host.Host:
-        resolved = host if host is not None else real_host()  # pragma: no branch
+        resolved = (
+            host if host is not None else real_host()
+        )  # pragma: no branch - tests pass host
         if out is not None:
             resolved = dataclasses.replace(resolved, out=out)
         built.append(resolved)
@@ -479,6 +485,8 @@ def main(
         if args.mode == "version":
             print(load_layout().version, file=sys.stdout if out is None else out)
             return 0
+        if args.mode in ("enable", "disable"):
+            return _run_switch(source, on=args.mode == "enable")
         return _run_hosted(args, source())
     except (UsageError, *_REFUSALS) as error:
         return _report(error, built, host, EXIT_CANNOT)

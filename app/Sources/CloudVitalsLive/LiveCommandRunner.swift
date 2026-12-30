@@ -29,6 +29,9 @@ public struct LiveCommandRunner: ProcessRunning {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executable)
     process.arguments = arguments
+    var environment = ProcessInfo.processInfo.environment
+    environment["LC_NUMERIC"] = "C"
+    process.environment = environment
     process.standardInput = FileHandle.nullDevice
 
     let stdoutPipe = Pipe()

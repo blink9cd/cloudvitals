@@ -50,6 +50,33 @@ import Testing
   )
 }
 
+@Test func findingCodeSyncBlockersRoundTripsAndMapsToProblem() throws {
+  let encoder = JSONEncoder()
+  let decoder = JSONDecoder()
+
+  #expect(FindingCode.allCases.contains(.syncBlockers))
+  let encodedCode = try encoder.encode(FindingCode.syncBlockers)
+  let decodedCode = try decoder.decode(FindingCode.self, from: encodedCode)
+  #expect(decodedCode == .syncBlockers)
+  #expect(decodedCode.rawValue == "syncBlockers")
+
+  let finding = DiagnosticFinding(
+    id: "sync-blockers-com.example.drive",
+    code: .syncBlockers,
+    severity: .warning,
+    title: "Sync-blocking filenames found",
+    detail: "2 sync-blocking filenames detected in Example Drive",
+    domainID: "com.example.drive",
+    cliCommand: "cloudvitals lint --path '/Volumes/Test/CloudStorage/Example'"
+  )
+  let decodedFinding = try decoder.decode(DiagnosticFinding.self, from: encoder.encode(finding))
+  #expect(decodedFinding == finding)
+  #expect(
+    finding.problem
+      == Problem(id: "sync-blockers-com.example.drive", cause: "syncBlockers", light: .attention)
+  )
+}
+
 @Test func diagnosticReportLightReflectsSyncingAndSeverity() {
   let domain = DomainInfo(
     id: "com.example.drive",

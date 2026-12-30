@@ -1,107 +1,256 @@
-// Confirmation sheet and post-execution outcome banner for Guided Repair.
+// Target folder bar, section headers, and action cards for Guided Repair.
 import CloudVitalsCore
 import SwiftUI
 
-/// Confirmation sheet showing exact dry-run steps and affected paths before execution.
-struct RepairConfirmationSheet: View {
-  private static let maxDisplayedAffectedPaths = 25
-
-  let plan: RepairPlan
-  let isExecuting: Bool
-  let onCancel: () -> Void
-  let onConfirm: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(verbatim: "Confirm Repair Plan: \(plan.request.action.rawValue)")
-        .font(.headline)
-      Text(verbatim: "Review the exact dry-run steps below before applying changes.")
-        .font(.callout)
-        .foregroundStyle(.secondary)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(Array(plan.steps.enumerated()), id: \.element.id) { index, step in
-            VStack(alignment: .leading, spacing: 2) {
-              Text(verbatim: "\(index + 1). \(step.summary)")
-                .font(.subheadline.weight(.semibold))
-              Text(verbatim: step.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-          }
-          if let stagingPath = plan.stagingPath {
-            Text(verbatim: "Staging folder: \(stagingPath)")
-              .font(.caption.monospaced())
-              .foregroundStyle(.secondary)
-          }
-          if !plan.affectedPaths.isEmpty {
-            Text(verbatim: "Affected Paths (\(plan.affectedPaths.count))")
-              .font(.subheadline.weight(.semibold))
-              .padding(.top, 4)
-            ForEach(plan.affectedPaths.prefix(Self.maxDisplayedAffectedPaths), id: \.self) { path in
-              Text(verbatim: path)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-            }
-            if plan.affectedPaths.count > Self.maxDisplayedAffectedPaths {
-              Text(
-                verbatim:
-                  "Showing first \(Self.maxDisplayedAffectedPaths) of "
-                  + "\(plan.affectedPaths.count) items"
-              )
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .padding(.top, 2)
-            }
-          }
-        }
-        .padding(.trailing, 14)
-      }
-      .frame(maxHeight: 260)
-      HStack {
-        Spacer()
-        Button("Cancel", action: onCancel)
-          .disabled(isExecuting)
-        Button(isExecuting ? "Executing..." : "Execute Repair", action: onConfirm)
-          .buttonStyle(.borderedProminent)
-          .disabled(isExecuting)
-      }
-    }
-    .padding(20)
-    .frame(width: 520)
-    .interactiveDismissDisabled(isExecuting)
-  }
+/// One target option in Guided Repair's Target folder menu (mounted folder or unconfigured app).
+struct RepairTargetPreset: Identifiable, Equatable {
+  let id: String
+  let name: String
+  let path: String?
+  let provider: InstalledProviderStatus?
 }
 
-/// Displays the post-execution verification verdict for a completed repair run.
-struct RepairOutcomeBanner: View {
-  let outcome: RepairOutcome
+/// Two-line CloudStorage target folder selector with preset menu, Finder reveal, and real path.
+struct GuidedRepairTargetFolderBar: View {
+  let targetPath: String
+  let selectedUnconfiguredProvider: InstalledProviderStatus?
+  let isTargetValid: Bool
+  let presets: [RepairTargetPreset]
+  let onSelectPreset: (RepairTargetPreset) -> Void
+  let onChooseCustomFolder: () -> Void
 
-  private var tint: Color {
-    switch outcome.status {
-    case .succeeded: .green
-    case .previewed: .blue
-    case .failed: .red
+  private var normalizedTargetPath: String {
+    URL(fileURLWithPath: targetPath).standardizedFileURL.path
+  }
+
+  private var activePreset: RepairTargetPreset? {
+    if let unconfigured = selectedUnconfiguredProvider {
+      return presets.first { $0.id == unconfigured.id }
     }
+    return
+      presets
+      .compactMap { preset -> (RepairTargetPreset, String)? in
+        guard let path = preset.path else { return nil }
+        guard normalizedTargetPath == path || normalizedTargetPath.hasPrefix(path + "/") else {
+          return nil
+        }
+        return (preset, path)
+      }
+      .max { $0.1.count < $1.1.count }?.0
+  }
+
+  private var menuTitle: String {
+    if let unconfigured = selectedUnconfiguredProvider {
+      return unconfigured.displayName
+    }
+    if let preset = activePreset {
+      return preset.name
+    }
+    if isTargetValid {
+      let name = URL(fileURLWithPath: normalizedTargetPath).lastPathComponent
+      return name.isEmpty ? "CloudStorage Folder" : name
+    }
+    return "Choose CloudStorage Folder"
+  }
+
+  private var isICloudPath: Bool {
+    FolderStatusAggregator.isICloudPath(normalizedTargetPath)
+      || activePreset?.name == "iCloud Drive"
   }
 
   var body: some View {
-    let actionName = outcome.plan.request.action.rawValue
-    return VStack(alignment: .leading, spacing: 4) {
-      Text(verbatim: "Last Repair (\(actionName)): \(outcome.status.rawValue)")
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(tint)
-      Text(verbatim: outcome.verificationMessage)
-        .font(.callout)
-      if let preserved = outcome.preservedStagingPath {
-        Text(verbatim: "Preserved staging folder: \(preserved)")
-          .font(.caption.monospaced())
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 10) {
+        Text(verbatim: "Target folder:")
+          .font(.caption.weight(.medium))
           .foregroundStyle(.secondary)
-          .textSelection(.enabled)
+        Menu {
+          ForEach(presets) { preset in
+            Button {
+              onSelectPreset(preset)
+            } label: {
+              if preset.id == activePreset?.id {
+                Label(preset.name, systemImage: "checkmark")
+              } else {
+                Text(verbatim: preset.name)
+              }
+            }
+          }
+          if !presets.isEmpty {
+            Divider()
+          }
+          Button("Choose Custom Folder...") {
+            onChooseCustomFolder()
+          }
+        } label: {
+          Label(menuTitle, systemImage: "folder.badge.gearshape")
+        }
+        if selectedUnconfiguredProvider == nil {
+          RevealInFinderIconButton(rootPath: normalizedTargetPath, relativePath: nil)
+        }
+        Spacer()
+      }
+
+      Text(
+        verbatim: selectedUnconfiguredProvider != nil
+          ? "Not configured"
+          : abbreviateHomePath(normalizedTargetPath)
+      )
+      .font(.caption.monospaced())
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
+      .truncationMode(.middle)
+      .textSelection(.enabled)
+
+      if let unconfigured = selectedUnconfiguredProvider {
+        Text(
+          verbatim:
+            "\(unconfigured.displayName) is installed, but no folder is mounted in "
+            + "~/Library/CloudStorage yet. Sign in to \(unconfigured.displayName) to "
+            + "configure a sync folder."
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
+      } else if !isTargetValid {
+        Text(
+          verbatim: isICloudPath
+            ? "Folder actions only apply to third-party ~/Library/CloudStorage folders. "
+              + "iCloud Drive is managed by macOS in ~/Library/Mobile Documents."
+            : "Folder actions (Re-trigger and Evict) require a subfolder inside "
+              + "~/Library/CloudStorage."
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(12)
-    .background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+  }
+}
+
+/// Metadata describing one Guided Repair card.
+struct RepairCardDescriptor {
+  let title: String
+  let symbolName: String
+  let badgeLabel: String
+  let badgeTint: Color
+  let appliesTo: String
+  let whenToUse: String
+  let detail: String
+  let isHighlighted: Bool
+}
+
+/// Section header with SF Symbol icon and title for Guided Repair groups.
+struct RepairSectionHeader: View {
+  let title: String
+  let symbolName: String
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: symbolName)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+      Text(verbatim: title)
+        .font(.subheadline.weight(.semibold))
+    }
+  }
+}
+
+/// Reusable card for one Guided Repair action with optional footer controls.
+struct RepairActionCard<Footer: View>: View {
+  let descriptor: RepairCardDescriptor
+  let disabled: Bool
+  let onPreview: () -> Void
+  let footer: Footer
+
+  init(
+    descriptor: RepairCardDescriptor,
+    disabled: Bool,
+    onPreview: @escaping () -> Void,
+    @ViewBuilder footer: () -> Footer
+  ) {
+    self.descriptor = descriptor
+    self.disabled = disabled
+    self.onPreview = onPreview
+    self.footer = footer()
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .center, spacing: 10) {
+        Image(systemName: descriptor.symbolName)
+          .font(.title3)
+          .foregroundStyle(descriptor.badgeTint)
+          .frame(width: 24)
+        Text(verbatim: descriptor.title)
+          .font(.subheadline.weight(.semibold))
+        RepairPillBadge(label: descriptor.badgeLabel, tint: descriptor.badgeTint)
+        if descriptor.isHighlighted {
+          RepairPillBadge(label: "Recommended", tint: .accentColor)
+        }
+        Spacer()
+        previewButton
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(verbatim: "Applies to: \(descriptor.appliesTo)")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+        (Text("When to use: ").fontWeight(.medium) + Text(verbatim: descriptor.whenToUse))
+          .font(.callout)
+        Text(verbatim: descriptor.detail)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      footer
+    }
+    .padding(16)
+    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+    .overlay {
+      if descriptor.isHighlighted {
+        RoundedRectangle(cornerRadius: 10)
+          .stroke(Color.accentColor.opacity(0.6), lineWidth: 1.5)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var previewButton: some View {
+    if descriptor.isHighlighted {
+      Button("Preview Plan...", action: onPreview)
+        .buttonStyle(.borderedProminent)
+        .disabled(disabled)
+    } else {
+      Button("Preview Plan...", action: onPreview)
+        .buttonStyle(.bordered)
+        .disabled(disabled)
+    }
+  }
+}
+
+extension RepairActionCard where Footer == EmptyView {
+  init(
+    descriptor: RepairCardDescriptor,
+    disabled: Bool,
+    onPreview: @escaping () -> Void
+  ) {
+    self.init(descriptor: descriptor, disabled: disabled, onPreview: onPreview) {
+      EmptyView()
+    }
+  }
+}
+
+/// Compact tinted pill badge used for safety level and recommendation tags.
+struct RepairPillBadge: View {
+  let label: String
+  let tint: Color
+
+  var body: some View {
+    Text(verbatim: label)
+      .font(.caption.weight(.semibold))
+      .padding(.horizontal, 8)
+      .padding(.vertical, 2)
+      .background(Capsule().fill(tint.opacity(0.16)))
+      .foregroundStyle(tint)
   }
 }

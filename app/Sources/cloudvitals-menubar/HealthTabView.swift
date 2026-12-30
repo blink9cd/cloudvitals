@@ -5,33 +5,18 @@ import MenubarKitCore
 import MenubarKitViews
 import SwiftUI
 
-/// Direct remediation action offered on a Health probe card with an active warning or error.
-enum ProbeRemediationAction {
-  case openGuidedRepair(RepairAction, providerID: String?)
-  case openFileProvidersSettings
-  case openFolderMonitor
-
-  var buttonTitle: String {
-    switch self {
-    case .openGuidedRepair: "Open Guided Repair"
-    case .openFileProvidersSettings: "Open File Providers Settings"
-    case .openFolderMonitor: "Inspect in Folder Monitor"
-    }
-  }
-}
-
 /// Tab 1: Displays sectioned diagnostic probes with severity badges, actions, and log errors.
 struct HealthTabView: View {
-  private static let fileProvidersSettingsURLString =
-    "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
-
   let viewModel: CloudVitalsViewModel
   let onOpenGuidedRepair: (RepairAction, String?) -> Void
   let onOpenFolderMonitor: () -> Void
+  let onInspectFolder: (String) -> Void
+  @State private var pendingTrashPaths: [String]?
 
   var body: some View {
-    let findings = viewModel.report?.findings ?? []
-    let acknowledgedIDs = Set(viewModel.problemSplit.acknowledged.map(\.id))
+    let acknowledgedFindings = viewModel.problemSplit.acknowledged
+    let acknowledgedIDs = Set(acknowledgedFindings.map(\.id))
+    let allFindings = viewModel.allFindings
     VStack(alignment: .leading, spacing: 14) {
       headerRow
       if let refreshError = viewModel.refreshError {
@@ -39,89 +24,113 @@ struct HealthTabView: View {
           .font(.caption)
           .foregroundStyle(.red)
       }
+      if let trashError = viewModel.trashError {
+        Text(verbatim: trashError)
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 22) {
           if let degraded = viewModel.report?.degradedProbes, !degraded.isEmpty {
-            degradedProbesBanner(degraded)
+            HealthDegradedProbesBanner(probes: degraded)
           }
+          InstalledProvidersSectionView(
+            providers: viewModel.installedProviders,
+            isLoading: viewModel.report == nil && viewModel.isRefreshing,
+            issueCounts: { viewModel.activeFolderIssueCounts(for: $0) },
+            transferProgress: { viewModel.transferProgress(for: $0.id) },
+            onInspectFolder: onInspectFolder,
+            onOpenGuidedRepair: onOpenGuidedRepair,
+            onOpenFileProvidersSettings: {
+              handleRemediation(.openFileProvidersSettings)
+            }
+          )
           probeSection(
             title: "System & Process Health",
             symbolName: "cpu",
-            probes: systemProbes(in: findings, acknowledgedIDs: acknowledgedIDs)
+            probes: systemProbes(in: allFindings, acknowledgedIDs: acknowledgedIDs)
           )
           probeSection(
             title: "Sync & Storage Integrity",
             symbolName: "externaldrive.badge.icloud",
-            probes: syncProbes(in: findings, acknowledgedIDs: acknowledgedIDs)
+            probes: syncProbes(in: allFindings, acknowledgedIDs: acknowledgedIDs)
           )
-          if let errors = viewModel.report?.recentFileProviderErrors, !errors.isEmpty {
-            let grouped = FileProviderLogParser.parseAndGroup(errors)
-            if !grouped.isEmpty {
-              let totalCount = grouped.reduce(0) { $0 + $1.count }
-              VStack(alignment: .leading, spacing: 10) {
-                HealthSectionHeader(
-                  title: "Recent System Log Errors",
-                  symbolName: "exclamationmark.bubble",
-                  summaryLabel: "\(grouped.count) unique, \(totalCount) total",
-                  summaryTint: .orange
-                )
-                FileProviderLogSectionView(groupedEntries: grouped)
+          if !acknowledgedFindings.isEmpty {
+            HealthAcknowledgedSection(
+              findings: acknowledgedFindings,
+              onUndo: { findingID in
+                viewModel.undoAcknowledgment(id: findingID)
               }
+            )
+          }
+          if let errors = viewModel.report?.recentFileProviderErrors {
+            let grouped = FileProviderLogParser.parseAndGroup(errors)
+            let totalCount = grouped.reduce(0) { $0 + $1.count }
+            VStack(alignment: .leading, spacing: 10) {
+              HealthSectionHeader(
+                title: "Recent System Log Errors",
+                symbolName: "exclamationmark.bubble",
+                summaryLabel: grouped.isEmpty
+                  ? "0 in \(viewModel.logWindow)"
+                  : "\(grouped.count) unique, \(totalCount) total",
+                summaryTint: grouped.isEmpty ? .green : .orange
+              )
+              FileProviderLogSectionView(groupedEntries: grouped, viewModel: viewModel)
             }
           }
         }
         .padding(.trailing, 14)
       }
     }
+    .overlay {
+      if viewModel.report == nil && viewModel.isRefreshing {
+        HealthInitialLoadingOverlay()
+      }
+    }
+    .confirmationDialog(
+      "Move Canceled Uploads to Trash?",
+      isPresented: Binding(
+        get: { pendingTrashPaths != nil },
+        set: { if !$0 { pendingTrashPaths = nil } }
+      ),
+      titleVisibility: .visible
+    ) {
+      Button("Move to Trash", role: .destructive) {
+        if let paths = pendingTrashPaths {
+          pendingTrashPaths = nil
+          recycleCanceledUploads(paths)
+        }
+      }
+      Button("Cancel", role: .cancel) { pendingTrashPaths = nil }
+    } message: {
+      let count = pendingTrashPaths?.count ?? 0
+      Text(
+        verbatim:
+          "Moves \(pluralize(count, "leftover file")) from DriveFS/canceled_uploads "
+          + "to macOS Trash. Verify your copy is safely backed up first; you can "
+          + "restore from Trash with Put Back if needed."
+      )
+    }
   }
 
   private var headerRow: some View {
     HStack {
       LightDot(light: viewModel.light)
-      Text(verbatim: "FileProvider & Sync Health")
+      Text(verbatim: "macOS fileproviderd & Sync Health")
         .font(.headline)
       Spacer()
       Text(verbatim: "Last checked: \(viewModel.lastCheckedText)")
         .font(.caption)
         .foregroundStyle(.secondary)
       Button {
+        viewModel.trashError = nil
         viewModel.refreshDoctor()
       } label: {
         Label(viewModel.isRefreshing ? "Checking..." : "Refresh", systemImage: "arrow.clockwise")
       }
       .disabled(viewModel.isRefreshing)
     }
-  }
-
-  private func degradedProbesBanner(_ probes: [String]) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(.orange)
-        Text(verbatim: "Incomplete Diagnostic Scan (\(probes.count) degraded probe(s))")
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(.orange)
-      }
-      Text(
-        verbatim:
-          "One or more system probes timed out or failed; OK cards below reflect only completed probes."
-      )
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      ForEach(probes, id: \.self) { probe in
-        Text(verbatim: "• \(probe)")
-          .font(.caption.monospaced())
-          .foregroundStyle(.primary)
-          .textSelection(.enabled)
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(12)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
-    .overlay(
-      RoundedRectangle(cornerRadius: 10)
-        .stroke(Color.orange.opacity(0.45), lineWidth: 1)
-    )
+    .padding(.trailing, 14)
   }
 }
 
@@ -175,6 +184,17 @@ extension HealthTabView {
     }
     let activeIssues = probes.filter(\.isActiveIssue)
     if activeIssues.isEmpty {
+      let acknowledgedCount = probes.filter {
+        $0.status == .acknowledged || $0.isAcknowledged
+      }.count
+      if acknowledgedCount > 0 {
+        let okCount = probes.count - acknowledgedCount
+        let label =
+          okCount > 0
+          ? "\(okCount) OK, \(acknowledgedCount) Acknowledged"
+          : "\(acknowledgedCount) Acknowledged"
+        return (label, .secondary)
+      }
       return ("\(probes.count) OK", .green)
     }
     let hasError = activeIssues.contains { $0.status.severity == .error }
@@ -186,11 +206,34 @@ extension HealthTabView {
     case .openGuidedRepair(let repairAction, let providerID):
       onOpenGuidedRepair(repairAction, providerID)
     case .openFileProvidersSettings:
-      if let url = URL(string: Self.fileProvidersSettingsURLString) {
+      if let url = URL(string: ProbeRemediationAction.fileProvidersSettingsURLString) {
         NSWorkspace.shared.open(url)
       }
-    case .openFolderMonitor:
-      onOpenFolderMonitor()
+    case .openFolderMonitor(let targetPath):
+      if let targetPath, !targetPath.isEmpty {
+        onInspectFolder(targetPath)
+      } else {
+        onOpenFolderMonitor()
+      }
+    case .revealCanceledUploads(let targetPath):
+      var isDirectory: ObjCBool = false
+      let targetURL = URL(fileURLWithPath: targetPath)
+      if FileManager.default.fileExists(atPath: targetPath, isDirectory: &isDirectory),
+        isDirectory.boolValue
+      {
+        NSWorkspace.shared.open(targetURL)
+      } else {
+        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+      }
+    case .openGoogleDrive:
+      if let appURL = ProbeRemediationAction.googleDriveAppURL() {
+        NSWorkspace.shared.openApplication(
+          at: appURL,
+          configuration: NSWorkspace.OpenConfiguration()
+        )
+      }
+    case .trashCanceledUploads(let paths):
+      pendingTrashPaths = paths
     }
   }
 
@@ -237,7 +280,7 @@ extension HealthTabView {
         baseID: "probe-retry",
         title: "FileProvider Retry Queue",
         matching: findings.filter { $0.code == .stuckRetry },
-        okDetail: "No wedged retry entries (next:'never' or excludedFromSync) detected.",
+        okDetail: "No wedged retry entries detected.",
         acknowledgedIDs: acknowledgedIDs
       )
       + makeProbes(
@@ -249,84 +292,55 @@ extension HealthTabView {
         okDetail: "Provider extensions and sync engine are healthy with no stalled queues.",
         acknowledgedIDs: acknowledgedIDs
       )
+      + canceledUploadsProbes(in: findings, acknowledgedIDs: acknowledgedIDs)
+      + syncBlockerProbes(in: findings, acknowledgedIDs: acknowledgedIDs)
+      + untrackedProbes(in: findings, acknowledgedIDs: acknowledgedIDs)
   }
 
-  private func makeProbes(
-    baseID: String,
-    title: String,
-    matching: [DiagnosticFinding],
-    okDetail: String,
+  private func untrackedProbes(
+    in findings: [DiagnosticFinding],
     acknowledgedIDs: Set<String>
   ) -> [ProbeCardModel] {
-    guard viewModel.report != nil else {
-      let status: ProbeDisplayStatus = viewModel.isRefreshing ? .checking : .unavailable
-      let detail =
-        viewModel.isRefreshing
-        ? "Running diagnostic probe..."
-        : "Waiting for initial diagnostic scan."
-      let pending = ProbeCardModel(
-        id: baseID,
-        title: title,
-        status: status,
-        explanation: detail,
-        finding: nil,
-        remediation: nil,
-        isAcknowledged: false
-      )
-      return [pending]
-    }
-    guard !matching.isEmpty else {
-      let healthy = ProbeCardModel(
-        id: baseID,
-        title: title,
-        status: .severity(.ok),
-        explanation: okDetail,
-        finding: nil,
-        remediation: nil,
-        isAcknowledged: false
-      )
-      return [healthy]
-    }
-    return matching.map { finding in
-      let isActionable = finding.severity == .warning || finding.severity == .error
-      let rowTitle = matching.count > 1 ? finding.title : title
-      return ProbeCardModel(
-        id: "\(baseID)-\(finding.id)",
-        title: rowTitle,
-        status: .severity(finding.severity),
-        explanation: finding.detail,
-        finding: isActionable ? finding : nil,
-        remediation: isActionable ? remediation(for: finding) : nil,
-        isAcknowledged: acknowledgedIDs.contains(finding.id)
-      )
-    }
+    let untracked = findings.filter { $0.code == .untrackedFiles || $0.code == .uploadErrors }
+    guard !untracked.isEmpty else { return [] }
+    return makeProbes(
+      baseID: "probe-untracked-files",
+      title: "Untracked & Errored Files",
+      matching: untracked,
+      okDetail: "No untracked or errored files detected in scanned folders.",
+      acknowledgedIDs: acknowledgedIDs
+    )
   }
 
-  private func remediation(for finding: DiagnosticFinding) -> ProbeRemediationAction? {
-    switch finding.code {
-    case .staleFSEvents, .stuckRetry:
-      return .openGuidedRepair(.bounceFileProvider, providerID: nil)
-    case .highCPU:
-      if finding.recommendedAction == .restartProvider
-        || !finding.id.hasPrefix("high-cpu-fileproviderd-")
-      {
-        return .openGuidedRepair(
-          .restartProvider,
-          providerID: viewModel.inferredProviderID(for: finding)
-        )
-      }
-      return .openGuidedRepair(.bounceFileProvider, providerID: nil)
-    case .providerOffline, .providerSyncActive:
-      return .openGuidedRepair(
-        .restartProvider,
-        providerID: viewModel.inferredProviderID(for: finding)
-      )
-    case .disabledExtension:
-      return .openFileProvidersSettings
-    case .snapshotDrift:
-      return .openFolderMonitor
-    case .untrackedFiles, .healthy:
-      return nil
+  private func canceledUploadsProbes(
+    in findings: [DiagnosticFinding],
+    acknowledgedIDs: Set<String>
+  ) -> [ProbeCardModel] {
+    let canceledFindings = findings.filter { $0.code == .canceledUploads }
+    guard viewModel.report?.canceledUploads != nil || !canceledFindings.isEmpty else {
+      return []
     }
+    return makeProbes(
+      baseID: "probe-canceled-uploads",
+      title: "Google Drive Canceled Uploads",
+      matching: canceledFindings,
+      okDetail: "No leftover canceled uploads detected in DriveFS/canceled_uploads.",
+      acknowledgedIDs: acknowledgedIDs
+    )
+  }
+
+  private func syncBlockerProbes(
+    in findings: [DiagnosticFinding],
+    acknowledgedIDs: Set<String>
+  ) -> [ProbeCardModel] {
+    let blockerFindings = findings.filter { $0.code == .syncBlockers }
+    guard !blockerFindings.isEmpty else { return [] }
+    return makeProbes(
+      baseID: "probe-sync-blockers",
+      title: "Sync-Blocking Filenames",
+      matching: blockerFindings,
+      okDetail: "No sync-blocking filenames detected in scanned cloud folders.",
+      acknowledgedIDs: acknowledgedIDs
+    )
   }
 }

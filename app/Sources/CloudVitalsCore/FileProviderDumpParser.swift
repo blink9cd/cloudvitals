@@ -118,30 +118,21 @@ extension FileProviderParsers {
   }
 
   fileprivate static func parseStuckRetry(_ line: String, domainID: String?) -> StuckRetryItem? {
+    // Intentional provider exclusions (deleted or ignored items) persist indefinitely in
+    // fileproviderd's retry table and are not stuck sync retries.
+    if line.contains("excludedFromSync") { return nil }
     let hasNever = line.contains("next:'never'")
-    let hasExcluded = line.contains("excludedFromSync")
     let hasNotFound = line.contains("itemNotFound")
-    guard hasNever || hasExcluded || hasNotFound else { return nil }
-    if line.contains("expired:") && !hasNever && !hasExcluded {
+    guard hasNever || hasNotFound,
+      let firstToken = line.split(whereSeparator: \.isWhitespace).first
+    else { return nil }
+    if line.contains("expired:") && !hasNever {
       return nil
     }
 
-    let identifier: String
-    if let itemToken = extractTokenValue(in: line, prefix: "item:") {
-      identifier = itemToken
-    } else {
-      identifier = String(line.split(whereSeparator: \.isWhitespace)[0])
-    }
+    let identifier = extractTokenValue(in: line, prefix: "item:") ?? String(firstToken)
 
-    let reason: String
-    if hasExcluded {
-      reason = "excludedFromSync"
-    } else if hasNotFound {
-      reason = "itemNotFound"
-    } else {
-      reason = "retryDeferred"
-    }
-
+    let reason = hasNotFound ? "itemNotFound" : "retryDeferred"
     let nextRetry = hasNever ? "never" : "unknown"
     return StuckRetryItem(
       identifier: identifier,
@@ -171,7 +162,15 @@ private struct DumpScanState {
     guard let finished = current else { return }
     domains.append(finished.build())
     if let progress = finished.buildTransferProgress() {
-      domainTransferProgress[finished.id] = progress
+      if let existing = domainTransferProgress[finished.id] {
+        domainTransferProgress[finished.id] = TransferProgress(
+          completedBytes: Self.saturatingAdd(existing.completedBytes, progress.completedBytes),
+          totalBytes: Self.saturatingAdd(existing.totalBytes, progress.totalBytes),
+          activeJobCount: existing.activeJobCount + progress.activeJobCount
+        )
+      } else {
+        domainTransferProgress[finished.id] = progress
+      }
     }
     current = nil
   }
@@ -185,8 +184,8 @@ private struct DumpScanState {
     if var builder = current {
       FileProviderParsers.updateDomainBuilder(&builder, from: line)
       if let progress = completedProgress {
-        builder.completedBytes = progress.completed
-        builder.totalBytes = progress.total
+        builder.completedBytes = Self.saturatingAdd(builder.completedBytes, progress.completed)
+        builder.totalBytes = Self.saturatingAdd(builder.totalBytes, progress.total)
         builder.sawProgress = true
       }
       if isActiveJob {
@@ -195,8 +194,8 @@ private struct DumpScanState {
       current = builder
     } else {
       if let progress = completedProgress {
-        orphanCompletedBytes = progress.completed
-        orphanTotalBytes = progress.total
+        orphanCompletedBytes = Self.saturatingAdd(orphanCompletedBytes, progress.completed)
+        orphanTotalBytes = Self.saturatingAdd(orphanTotalBytes, progress.total)
         orphanSawProgress = true
       }
       if isActiveJob {
@@ -217,8 +216,8 @@ private struct DumpScanState {
     var hasAnyProgress = orphanSawProgress || orphanActiveJobCount > 0
 
     for progress in domainTransferProgress.values {
-      sumCompleted += progress.completedBytes
-      sumTotal += progress.totalBytes
+      sumCompleted = Self.saturatingAdd(sumCompleted, progress.completedBytes)
+      sumTotal = Self.saturatingAdd(sumTotal, progress.totalBytes)
       sumJobs += progress.activeJobCount
       hasAnyProgress = true
     }
@@ -237,6 +236,11 @@ private struct DumpScanState {
       domainTransferProgress: domainTransferProgress,
       stuckRetries: stuckRetries
     )
+  }
+
+  private static func saturatingAdd(_ lhs: Int64, _ rhs: Int64) -> Int64 {
+    let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? Int64.max : sum
   }
 }
 

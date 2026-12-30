@@ -1,21 +1,18 @@
-// On-demand 3-tab diagnostic window: Health, Folder Monitor, and Guided Repair.
+// On-demand 4-tab diagnostic window: Health, Folder Monitor, Guided Repair, and Settings.
 import CloudVitalsCore
 import SwiftUI
 
-/// Top-level sections in the Diagnostics window.
-private enum DiagnosticsTab: String, CaseIterable, Identifiable {
-  case health = "Health"
-  case folderMonitor = "Folder Monitor"
-  case guidedRepair = "Guided Repair"
-
-  var id: String { rawValue }
-}
-
-/// On-demand SwiftUI window providing Health probes, Folder Monitor, and Guided Repair.
+/// On-demand SwiftUI window providing Health probes, Folder Monitor, Guided Repair, and Settings.
 struct DiagnosticsWindowView: View {
   let viewModel: CloudVitalsViewModel
-  @State private var selectedTab: DiagnosticsTab = .health
   @State private var highlightedRepairAction: RepairAction?
+
+  private var selectedTabBinding: Binding<DiagnosticsTab> {
+    Binding(
+      get: { viewModel.selectedTab },
+      set: { viewModel.selectedTab = $0 }
+    )
+  }
 
   private var repairSheetPresented: Binding<Bool> {
     Binding(
@@ -25,13 +22,6 @@ struct DiagnosticsWindowView: View {
           viewModel.dismissPendingRepair()
         }
       }
-    )
-  }
-
-  private var showMenuBarIconBinding: Binding<Bool> {
-    Binding(
-      get: { viewModel.showMenuBarIcon },
-      set: { viewModel.showMenuBarIcon = $0 }
     )
   }
 
@@ -49,45 +39,59 @@ struct DiagnosticsWindowView: View {
               viewModel.selectedProviderID = providerID
             }
             highlightedRepairAction = action
-            selectedTab = .guidedRepair
+            viewModel.selectedTab = .guidedRepair
           },
           onOpenFolderMonitor: {
             highlightedRepairAction = nil
-            selectedTab = .folderMonitor
+            viewModel.selectedTab = .folderMonitor
+          },
+          onInspectFolder: { path in
+            highlightedRepairAction = nil
+            viewModel.openFolderMonitor(path: path)
           }
         )
         .padding(20)
-        .opacity(selectedTab == .health ? 1 : 0)
-        .allowsHitTesting(selectedTab == .health)
-        .disabled(selectedTab != .health)
-        .accessibilityHidden(selectedTab != .health)
+        .opacity(viewModel.selectedTab == .health ? 1 : 0)
+        .allowsHitTesting(viewModel.selectedTab == .health)
+        .disabled(viewModel.selectedTab != .health)
+        .accessibilityHidden(viewModel.selectedTab != .health)
 
         FolderMonitorTabView(
           viewModel: viewModel,
           onOpenGuidedRepair: { action in
+            if viewModel.isPathInsideCloudStorage(viewModel.selectedFolderPath) {
+              viewModel.repairTargetFolderPath = viewModel.selectedFolderPath
+            }
             highlightedRepairAction = action
-            selectedTab = .guidedRepair
+            viewModel.selectedTab = .guidedRepair
           }
         )
-        .opacity(selectedTab == .folderMonitor ? 1 : 0)
-        .allowsHitTesting(selectedTab == .folderMonitor)
-        .disabled(selectedTab != .folderMonitor)
-        .accessibilityHidden(selectedTab != .folderMonitor)
+        .opacity(viewModel.selectedTab == .folderMonitor ? 1 : 0)
+        .allowsHitTesting(viewModel.selectedTab == .folderMonitor)
+        .disabled(viewModel.selectedTab != .folderMonitor)
+        .accessibilityHidden(viewModel.selectedTab != .folderMonitor)
 
         GuidedRepairTabView(
           viewModel: viewModel,
           highlightedRepairAction: highlightedRepairAction
         )
         .padding(20)
-        .opacity(selectedTab == .guidedRepair ? 1 : 0)
-        .allowsHitTesting(selectedTab == .guidedRepair)
-        .disabled(selectedTab != .guidedRepair)
-        .accessibilityHidden(selectedTab != .guidedRepair)
+        .opacity(viewModel.selectedTab == .guidedRepair ? 1 : 0)
+        .allowsHitTesting(viewModel.selectedTab == .guidedRepair)
+        .disabled(viewModel.selectedTab != .guidedRepair)
+        .accessibilityHidden(viewModel.selectedTab != .guidedRepair)
+
+        SettingsTabView(viewModel: viewModel)
+          .padding(20)
+          .opacity(viewModel.selectedTab == .settings ? 1 : 0)
+          .allowsHitTesting(viewModel.selectedTab == .settings)
+          .disabled(viewModel.selectedTab != .settings)
+          .accessibilityHidden(viewModel.selectedTab != .settings)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
     .frame(minWidth: 780, idealWidth: 880, minHeight: 560, idealHeight: 640)
-    .onChange(of: selectedTab) { _, newTab in
+    .onChange(of: viewModel.selectedTab) { _, newTab in
       if newTab != .guidedRepair {
         highlightedRepairAction = nil
       }
@@ -100,8 +104,13 @@ struct DiagnosticsWindowView: View {
         RepairConfirmationSheet(
           plan: plan,
           isExecuting: viewModel.isExecutingRepair,
+          progress: viewModel.repairProgress,
+          startedAt: viewModel.repairStartedAt,
           onCancel: { viewModel.dismissPendingRepair() },
-          onConfirm: { viewModel.executePendingRepair() }
+          onConfirm: {
+            highlightedRepairAction = nil
+            viewModel.executePendingRepair()
+          }
         )
       }
     }
@@ -109,26 +118,16 @@ struct DiagnosticsWindowView: View {
 
   private var headerBar: some View {
     HStack(spacing: 16) {
-      Picker("Section", selection: $selectedTab) {
+      Picker("Section", selection: selectedTabBinding) {
         ForEach(DiagnosticsTab.allCases) { tab in
           Text(verbatim: tab.rawValue).tag(tab)
         }
       }
       .pickerStyle(.segmented)
       .labelsHidden()
-      .frame(maxWidth: 420)
+      .frame(maxWidth: 520)
 
       Spacer()
-
-      HStack(spacing: 6) {
-        Text("Menu-Bar Icon")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-        Toggle("Show Menu-Bar Icon", isOn: showMenuBarIconBinding)
-          .labelsHidden()
-          .toggleStyle(.switch)
-          .controlSize(.small)
-      }
     }
     .padding(.horizontal, 20)
     .padding(.vertical, 12)

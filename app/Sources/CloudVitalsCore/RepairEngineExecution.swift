@@ -1,8 +1,11 @@
 import Foundation
 
-/// Execution, re-validation, and polling helpers for `RepairEngine`.
+/// Execution and re-validation helpers for `RepairEngine`.
 extension RepairEngine {
-  func executeBounce(plan: RepairPlan) -> RepairOutcome {
+  func executeBounce(
+    plan: RepairPlan,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
     var steps: [String] = []
     do {
       guard let original = findDaemon(in: try processes.listProcesses()) else {
@@ -16,10 +19,14 @@ extension RepairEngine {
           "Refused to signal invalid fileproviderd PID \(original.pid)."
         )
       }
+      onProgress?(RepairProgress(phase: "Signaling fileproviderd..."))
       try processes.sendSignal(Self.sigterm, to: original.pid)
       steps.append(StepID.signalFileProvider)
+      onProgress?(RepairProgress(phase: "Waiting for fileproviderd to respawn..."))
       if let newPID = try pollDaemonRespawn(excluding: original.pid) {
         steps.append(StepID.verifyFileProviderRespawn)
+        onProgress?(RepairProgress(phase: "Waking cloud storage domains..."))
+        wakeCloudStorageDomains()
         let msg = "fileproviderd respawned (PID \(original.pid) -> \(newPID))."
         return outcome(.succeeded, plan, steps, msg)
       }
@@ -29,7 +36,10 @@ extension RepairEngine {
     }
   }
 
-  func executeRetrigger(plan: RepairPlan) -> RepairOutcome {
+  func executeRetrigger(
+    plan: RepairPlan,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
     guard let rawTarget = plan.request.targetPath, let staging = plan.stagingPath else {
       return outcome(.failed, plan, [], "Plan is missing targetPath or stagingPath.")
     }
@@ -55,13 +65,19 @@ extension RepairEngine {
         .localizedDescription
       return outcome(.failed, plan, [], msg)
     }
-    return runRetriggerWorkflow(plan: plan, target: target, staging: normalizedStaging)
+    return runRetriggerWorkflow(
+      plan: plan,
+      target: target,
+      staging: normalizedStaging,
+      onProgress: onProgress
+    )
   }
 
   private func runRetriggerWorkflow(
     plan: RepairPlan,
     target: String,
-    staging: String
+    staging: String,
+    onProgress: (@Sendable (RepairProgress) -> Void)?
   ) -> RepairOutcome {
     var steps: [String] = []
     let samples = Array(plan.affectedPaths.prefix(Self.maxSampleVerificationCount))
@@ -70,8 +86,10 @@ extension RepairEngine {
         targetPath: target,
         affectedPaths: plan.affectedPaths,
         stagingPath: staging,
-        steps: &steps
+        steps: &steps,
+        onProgress: onProgress
       )
+      onProgress?(RepairProgress(phase: "Verifying upload pickup..."))
       guard try pollUploadStarted(samplePaths: samples) else {
         let msg = "Upload verification timed out; staging preserved at \(staging)."
         return outcome(.failed, plan, steps, msg, staging: staging)
@@ -110,16 +128,21 @@ extension RepairEngine {
     }
   }
 
-  func executeRestart(plan: RepairPlan) -> RepairOutcome {
+  func executeRestart(
+    plan: RepairPlan,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
     guard let providerID = plan.request.providerID, let adapter = adapter(for: providerID) else {
       return outcome(.failed, plan, [], "Unknown or missing provider adapter.")
     }
     var steps: [String] = []
     do {
       let oldPIDs = Set(try matchingProviderProcesses(for: adapter).map(\.pid))
+      onProgress?(RepairProgress(phase: "Quitting \(adapter.displayName)..."))
       try quitProvider(adapter: adapter, oldPIDs: oldPIDs)
       steps.append(StepID.quitProvider)
 
+      onProgress?(RepairProgress(phase: "Relaunching \(adapter.displayName)..."))
       let openResult = try runner.run(
         executable: "/usr/bin/open",
         arguments: ["-a", adapter.applicationName],
@@ -131,6 +154,7 @@ extension RepairEngine {
       }
       steps.append(StepID.relaunchProvider)
 
+      onProgress?(RepairProgress(phase: "Waiting for \(adapter.displayName) to start..."))
       if let freshPID = try pollProviderRestart(adapter: adapter, excluding: oldPIDs) {
         steps.append(StepID.verifyProviderRestart)
         let msg = "\(adapter.displayName) restarted (PID \(freshPID))."
@@ -142,7 +166,10 @@ extension RepairEngine {
     }
   }
 
-  func executeEvict(plan: RepairPlan) -> RepairOutcome {
+  func executeEvict(
+    plan: RepairPlan,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
     guard let rawTarget = plan.request.targetPath else {
       return outcome(.failed, plan, [], "Plan is missing targetPath.")
     }
@@ -161,20 +188,28 @@ extension RepairEngine {
         "Refused to execute evict plan with invalid target or affected paths."
       )
     }
-    return runEvictBatch(plan: plan)
+    return runEvictBatch(plan: plan, onProgress: onProgress)
   }
 
-  private func runEvictBatch(plan: RepairPlan) -> RepairOutcome {
+  private func runEvictBatch(
+    plan: RepairPlan,
+    onProgress: (@Sendable (RepairProgress) -> Void)?
+  ) -> RepairOutcome {
     var steps: [String] = []
     var evictedCount = 0
     var unverifiedCount = 0
     var requestedBytes: Int64 = 0
     var freedBytes: Int64 = 0
+    let totalCount = plan.affectedPaths.count
+    onProgress?(
+      RepairProgress(completed: 0, total: totalCount, phase: "Evicting uploaded files...")
+    )
     do {
       for path in plan.affectedPaths {
         let meta = try fileSystem.itemMetadata(at: path)
         guard meta.isSafeToEvict else {
-          let partial = evictedCount > 0 ? " (evicted \(evictedCount) earlier file(s))" : ""
+          let partial =
+            evictedCount > 0 ? " (evicted \(pluralize(evictedCount, "earlier file")))" : ""
           return outcome(
             .failed,
             plan,
@@ -187,11 +222,11 @@ extension RepairEngine {
         evictedCount += 1
         requestedBytes += beforeAllocated
         if let postMeta = try? fileSystem.itemMetadata(at: path) {
-          let afterAllocated = max(0, postMeta.allocatedBytes)
-          freedBytes += max(0, beforeAllocated - afterAllocated)
+          freedBytes += max(0, beforeAllocated - max(0, postMeta.allocatedBytes))
         } else {
           unverifiedCount += 1
         }
+        emitItemProgress(onProgress, evictedCount, totalCount, "Evicting uploaded files...", path)
       }
       steps.append(StepID.evictUploaded)
       return outcome(
@@ -206,7 +241,7 @@ extension RepairEngine {
         )
       )
     } catch {
-      let partial = evictedCount > 0 ? " after evicting \(evictedCount) file(s)" : ""
+      let partial = evictedCount > 0 ? " after evicting \(pluralize(evictedCount, "file"))" : ""
       return outcome(.failed, plan, steps, "Evict failed\(partial): \(error.localizedDescription).")
     }
   }
@@ -225,9 +260,9 @@ extension RepairEngine {
       : "requested \(requestedText), verified \(freedText) reclaimed on disk."
     let unverifiedNote =
       unverifiedCount > 0
-      ? " (\(unverifiedCount) file(s) could not be re-verified after eviction)"
+      ? " (\(pluralize(unverifiedCount, "file")) could not be re-verified after eviction)"
       : ""
-    return "Evicted \(count) uploaded file(s), \(spaceSummary)\(unverifiedNote)"
+    return "Evicted \(pluralize(count, "uploaded file")), \(spaceSummary)\(unverifiedNote)"
   }
 
   func isValidRetriggerPlan(
@@ -256,7 +291,8 @@ extension RepairEngine {
     targetPath: String,
     affectedPaths: [String],
     stagingPath: String,
-    steps: inout [String]
+    steps: inout [String],
+    onProgress: (@Sendable (RepairProgress) -> Void)?
   ) throws {
     try fileSystem.createDirectory(at: stagingPath)
     let targetPrefix = targetPath + "/"
@@ -265,6 +301,7 @@ extension RepairEngine {
       let relative = String(normalized.dropFirst(targetPrefix.count))
       return (normalized, "\(stagingPath)/\(relative)")
     }
+    let totalCount = pairs.count
 
     var movedPairs: [(source: String, staged: String)] = []
     for pair in pairs {
@@ -275,6 +312,9 @@ extension RepairEngine {
         }
         try fileSystem.moveItem(from: pair.source, to: pair.staged)
         movedPairs.append(pair)
+        emitItemProgress(
+          onProgress, movedPairs.count, totalCount, "Staging untracked files...", pair.source
+        )
       } catch {
         let stranded = rollbackMovedItems(movedPairs)
         throw StageRollbackError(stage: "staging move", underlying: error, strandedPaths: stranded)
@@ -287,6 +327,9 @@ extension RepairEngine {
       do {
         try fileSystem.cloneItem(from: pair.staged, to: pair.source)
         clonedSources.insert(pair.source)
+        emitItemProgress(
+          onProgress, clonedSources.count, totalCount, "Cloning files back...", pair.source
+        )
       } catch {
         let uncloned = movedPairs.filter { !clonedSources.contains($0.source) }
         let stranded = rollbackMovedItems(uncloned)
@@ -296,95 +339,14 @@ extension RepairEngine {
     steps.append(StepID.cloneBack)
   }
 
-  private func rollbackMovedItems(_ pairs: [(source: String, staged: String)]) -> [String] {
-    var stranded: [String] = []
-    for pair in pairs.reversed() {
-      do {
-        try fileSystem.moveItem(from: pair.staged, to: pair.source)
-      } catch {
-        stranded.append(pair.staged)
-      }
-    }
-    return stranded
-  }
-
-  func quitProvider(adapter: any ProviderAdapter, oldPIDs: Set<Int32>) throws {
-    let quitResult = try runner.run(
-      executable: "/usr/bin/osascript",
-      arguments: [
-        "-e", "on run argv",
-        "-e", "tell application (item 1 of argv) to quit",
-        "-e", "end run",
-        "--",
-        adapter.applicationName,
-      ],
-      timeoutSeconds: Self.commandTimeoutSeconds
-    )
-    let pidsToSignal: Set<Int32>
-    if quitResult.exitCode == 0 && !quitResult.timedOut {
-      pidsToSignal = try pollProviderExit(adapter: adapter, oldPIDs: oldPIDs)
-    } else {
-      pidsToSignal = oldPIDs
-    }
-    let positivePIDs = pidsToSignal.filter { $0 > 0 }
-    guard !positivePIDs.isEmpty else { return }
-    for pid in positivePIDs.sorted() {
-      try processes.sendSignal(Self.sigterm, to: pid)
-    }
-    _ = try pollProviderExit(adapter: adapter, oldPIDs: positivePIDs)
-  }
-
-  func pollProviderExit(
-    adapter: any ProviderAdapter,
-    oldPIDs: Set<Int32>
-  ) throws -> Set<Int32> {
-    guard !oldPIDs.isEmpty else { return [] }
-    var remaining = oldPIDs
-    for _ in 0..<pollAttempts {
-      clock.sleep(seconds: pollIntervalSeconds)
-      let alive = Set(try matchingProviderProcesses(for: adapter).map(\.pid))
-      remaining = oldPIDs.intersection(alive)
-      if remaining.isEmpty {
-        return []
-      }
-    }
-    return remaining
-  }
-
-  func pollDaemonRespawn(excluding oldPID: Int32) throws -> Int32? {
-    for _ in 0..<pollAttempts {
-      clock.sleep(seconds: pollIntervalSeconds)
-      if let daemon = findDaemon(in: try processes.listProcesses()), daemon.pid != oldPID {
-        return daemon.pid
-      }
-    }
-    return nil
-  }
-
-  func pollProviderRestart(
-    adapter: any ProviderAdapter,
-    excluding oldPIDs: Set<Int32>
-  ) throws -> Int32? {
-    for _ in 0..<pollAttempts {
-      clock.sleep(seconds: pollIntervalSeconds)
-      if let fresh = try matchingProviderProcesses(for: adapter)
-        .first(where: { !oldPIDs.contains($0.pid) })
-      {
-        return fresh.pid
-      }
-    }
-    return nil
-  }
-
-  func pollUploadStarted(samplePaths: [String]) throws -> Bool {
-    for _ in 0..<pollAttempts {
-      clock.sleep(seconds: pollIntervalSeconds)
-      let allActive = try samplePaths.allSatisfy { path in
-        let meta = try fileSystem.itemMetadata(at: path)
-        return meta.isUploading || meta.isUploaded
-      }
-      if allActive { return true }
-    }
-    return false
+  private func emitItemProgress(
+    _ onProgress: (@Sendable (RepairProgress) -> Void)?,
+    _ completed: Int,
+    _ total: Int,
+    _ phase: String,
+    _ path: String
+  ) {
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    onProgress?(RepairProgress(completed: completed, total: total, phase: phase, currentItem: name))
   }
 }

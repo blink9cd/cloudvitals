@@ -185,7 +185,76 @@ private func makeDomain(id: String = "com.example.drive") -> DomainInfo {
   #expect(report.overallSeverity == .error)
   #expect(report.findings.map(\.code) == [.staleFSEvents, .stuckRetry, .providerSyncActive])
   #expect(report.findings.map(\.severity) == [.error, .warning, .ok])
+  #expect(report.findings[1].recommendedAction == .bounceFileProvider)
   #expect(report.transferProgress == dump.transferProgress)
+}
+
+@Test func highCPUExtensionPopulatesMatchingDomainIDByPIDOrProviderName() {
+  let googleID = "com.google.drivefs.fpext/personal"
+  let oneDriveID = "com.microsoft.OneDrive.FileProvider/work"
+  let dropboxID = "com.getdropbox.dropbox.fileprovider/main"
+  let domains = [
+    DomainInfo(
+      id: googleID, displayName: "Google Drive",
+      mountPath: "/Volumes/Test/CloudStorage/GoogleDrive", extensionPID: 202
+    ),
+    DomainInfo(
+      id: oneDriveID, displayName: "OneDrive",
+      mountPath: "/Volumes/Test/CloudStorage/OneDrive"
+    ),
+    DomainInfo(
+      id: dropboxID, displayName: "Dropbox",
+      mountPath: "/Volumes/Test/CloudStorage/Dropbox"
+    ),
+  ]
+  let processes = [
+    ProcessSnapshot(pid: 101, elapsedSeconds: 60, command: "fileproviderd", cpuPercent: 95.0),
+    ProcessSnapshot(
+      pid: 202, elapsedSeconds: 60, command: "DFSFileProviderExtension", cpuPercent: 90.0
+    ),
+    ProcessSnapshot(
+      pid: 303, elapsedSeconds: 60, command: "OneDriveFileProvider", cpuPercent: 90.0
+    ),
+    ProcessSnapshot(
+      pid: 404, elapsedSeconds: 60, command: "DropboxFileProvider", cpuPercent: 90.0
+    ),
+    ProcessSnapshot(
+      pid: 505, elapsedSeconds: 60, command: "CustomFileProvider", cpuPercent: 90.0
+    ),
+  ]
+
+  let report = DiagnosticsEngine.evaluate(
+    processes: processes, domains: domains,
+    snapshotCheck: nil, dumpSummary: nil, driveState: nil
+  )
+  let cpuByID = Dictionary(
+    uniqueKeysWithValues: report.findings
+      .filter { $0.code == .highCPU }
+      .map { ($0.id, $0.domainID) }
+  )
+  #expect(cpuByID["high-cpu-fileproviderd-101"] == .some(nil))
+  #expect(cpuByID["high-cpu-dfsfileproviderextension-202"] == googleID)
+  #expect(cpuByID["high-cpu-onedrivefileprovider-303"] == oneDriveID)
+  #expect(cpuByID["high-cpu-dropboxfileprovider-404"] == dropboxID)
+  #expect(cpuByID["high-cpu-customfileprovider-505"] == .some(nil))
+}
+
+@Test func highCPUExtensionMatchesGoogleDriveByNameWhenPIDMissing() {
+  let googleID = "com.google.drivefs.fpext/personal"
+  let googleDomain = DomainInfo(
+    id: googleID,
+    displayName: "Google Drive",
+    mountPath: "/Volumes/Test/CloudStorage/GoogleDrive"
+  )
+  let process = ProcessSnapshot(
+    pid: 999, elapsedSeconds: 60, command: "DFSFileProviderExtension", cpuPercent: 90.0
+  )
+  let report = DiagnosticsEngine.evaluate(
+    processes: [process],
+    domains: [googleDomain],
+    snapshotCheck: nil, dumpSummary: nil, driveState: nil
+  )
+  #expect(report.findings.first?.domainID == googleID)
 }
 
 @Test func activeSyncWithNoErrorsOrWarningsIncludesHealthyFallbackAndBlueLight() {

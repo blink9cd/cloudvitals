@@ -49,7 +49,7 @@ struct LiveSecurityTests {
     try scanner.cloneItem(from: missingSrc, to: dst)
 
     #expect(recorder.lastCall?.executable == "/bin/cp")
-    #expect(recorder.lastCall?.arguments == ["-c", "-R", "--", missingSrc, dst])
+    #expect(recorder.lastCall?.arguments == ["-c", "-R", "-P", "--", missingSrc, dst])
   }
 
   @Test func liveCommandRunnerHandlesNonFiniteTimeoutAndInvalidUTF8() throws {

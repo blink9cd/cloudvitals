@@ -2,6 +2,67 @@
 
 Notable changes to CloudVitals, newest first.
 
+## 0.4.1 - 2026-12-29
+
+### Fixed
+
+- Scoped snapshot-drift active-sync suppression to the checked domain (`domainTransferProgress`
+  for the target domain, and Google Drive's `operationQueueSize` only for Google Drive domains)
+  and passed the resolved check target path to `DiagnosticsEngine.evaluate` while skipping
+  `<FPFS>` placeholder mount paths.
+- Hardened `LaunchAgentLoginController` settings loading with `O_NOFOLLOW`, `fstat` regular-file
+  and 64 KiB size checks, and extracted validated `LauncherSettings` parsing (`format == 1`,
+  leading `/`, no NUL bytes) into `CloudVitalsCore`.
+- Verified `canceled_uploads` root is a non-symlink directory via `lstat` before resolving
+  symlinks for Trash cleanup, threw `symlinkNotAllowed` on `ELOOP` in `LiveFileSystemScanner`,
+  and read the built CLI binary through `atomic_write.read_bytes_nofollow` before installation.
+- Added `FindingCode.uploadErrors` so tray summaries render upload errors as `"N errors"` /
+  `"Errors"` instead of `"Untracked"`, surfaced `.failed` and `.attention` states ahead of
+  `"Syncing"` in popover provider rows, validated persisted `refreshIntervalSeconds` against
+  `[0, 30, 60, 300]`, and deduplicated provider-matching needles into `ProviderMatcher` in
+  `CloudVitalsCore`.
+- Updated `CLIHelpText`, `cloudvitals.py` epilog, `README.md`, `pyproject.toml` comments, and
+  vendored export edits for standalone accuracy.
+
+## 0.4.0 - 2026-12-29
+
+### Added
+
+- Dedicated **Settings** tab in the 4-tab Diagnostics window (`Health`, `Folder Monitor`,
+  `Guided Repair`, and `Settings`), centralizing **Start at Login**, **Menu-Bar Icon**,
+  background polling cadence, log window/limit controls, and Folder Monitor display limits.
+- `enable` and `disable` modes on `cloudvitals.py` for toggling the LaunchAgent login
+  override from the CLI or the app's **Start at Login** switch.
+- Google Drive `DriveFS/canceled_uploads` inspection in `doctor` and **Health**, with
+  **Reveal in Finder** and a confirmation-gated, reversible **Move to Trash...** action.
+- Live **Folder Monitor** scan progress (files, folders, bytes scanned, current subfolder,
+  and elapsed timer) with cooperative **Cancel Scan** support.
+- Live **Guided Repair** execution progress inside the confirmation sheet (phase, completed
+  vs. total counts, current item, and elapsed timer).
+- Provider-aware filename linting that distinguishes active sync blockers from
+  cross-platform compatibility notes, and skips internal files inside Apple media bundles
+  (`.photoslibrary`, `.musiclibrary`, `.tvlibrary`, and `.fcpbundle`) on iCloud Drive.
+
+### Changed
+
+- Closing the Diagnostics window while the menu-bar icon is enabled now hides the Dock icon
+  (`.accessory` activation policy) and restores it when the window reopens.
+- **Menu-Bar Icon** toggle now lives in **Settings** and the tray popover's **Settings**
+  disclosure group.
+
+### Fixed
+
+- Preserved persisted folder-scan acknowledgments across relaunch until the corresponding
+  provider folder is re-scanned, and rendered acknowledged Health probes with a muted
+  `Acknowledged` status instead of a false green `OK` card.
+- Added symlink and root-containment checks before moving `canceled_uploads` files to Trash,
+  surfaced recycle errors in **Health**, and queued follow-up `doctor` refreshes so
+  post-repair and post-trash checks are never dropped.
+- Invalidated cached **Folder Monitor** reports after successful `evict-uploaded` and
+  `retrigger-untracked` repairs, hid **Free Up Space...** on iCloud Drive folders, showed
+  true total counts on capped sample-path lists, and fixed tray titles and per-provider
+  status lights for snapshot drift and high-CPU findings.
+
 ## 0.3.0 - 2026-12-27
 
 ### Added

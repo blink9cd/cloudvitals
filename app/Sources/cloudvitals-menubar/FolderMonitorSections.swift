@@ -106,20 +106,28 @@ struct FolderLargestFilesSection: View {
   let files: [LocalFileEntry]
   let allocatedBytes: Int64
   let uploadedCount: Int
+  let canFreeUpSpace: Bool
+  @Binding var limit: Int
   let onFreeUpSpace: () -> Void
 
   var body: some View {
     if !files.isEmpty {
+      let displayed = Array(files.prefix(limit))
       VStack(alignment: .leading, spacing: 10) {
         headerRow
         FolderGroupedCard {
-          ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
+          ForEach(Array(displayed.enumerated()), id: \.element.id) { index, file in
             localFileRow(file)
-            if index < files.count - 1 {
+            if index < displayed.count - 1 {
               Divider()
                 .padding(.leading, 14)
             }
           }
+        }
+        if files.count > limit {
+          Text(verbatim: "Showing top \(limit) of \(files.count) local files")
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
       }
     }
@@ -133,8 +141,16 @@ struct FolderLargestFilesSection: View {
       Text(verbatim: "Largest Files On Disk")
         .font(.subheadline.weight(.semibold))
       Spacer()
+      Picker("Largest Files Shown", selection: $limit) {
+        ForEach(CloudVitalsViewModel.allowedLargestFilesLimits, id: \.self) { count in
+          Text(verbatim: "Top \(count)").tag(count)
+        }
+      }
+      .labelsHidden()
+      .controlSize(.small)
+      .frame(width: 86)
       FolderPillBadge(label: "\(formatFolderBytes(allocatedBytes)) local", tint: .teal)
-      if allocatedBytes > 0 && uploadedCount > 0 {
+      if canFreeUpSpace && allocatedBytes > 0 && uploadedCount > 0 {
         Button("Free Up Space...") {
           onFreeUpSpace()
         }
@@ -191,24 +207,23 @@ struct FolderLargestFilesSection: View {
 
 /// Grouped card displaying actionable sync-blocking filenames with remediation guidance.
 struct FolderSyncBlockersSection: View {
-  private static let maxDisplayedBlockers = 50
   private static let googleShortcutExtensions: Set<String> = [
     "gdoc", "gsheet", "gslides", "gdraw",
   ]
 
   let rootPath: String
   let blockers: [SyncBlocker]
+  @Binding var limit: Int
+  var title: String = "Sync-Blocking Filenames"
+  var symbolName: String = "exclamationmark.triangle"
+  var badgeTint: Color = .orange
+  var isCompatibilityOnly: Bool = false
 
   var body: some View {
     if !blockers.isEmpty {
-      let displayed = Array(blockers.prefix(Self.maxDisplayedBlockers))
+      let displayed = Array(blockers.prefix(limit))
       VStack(alignment: .leading, spacing: 10) {
-        HealthSectionHeader(
-          title: "Sync-Blocking Filenames",
-          symbolName: "exclamationmark.triangle",
-          summaryLabel: "\(blockers.count)",
-          summaryTint: .orange
-        )
+        headerRow
         FolderGroupedCard {
           ForEach(Array(displayed.enumerated()), id: \.element.id) { index, blocker in
             blockerRow(blocker)
@@ -218,15 +233,32 @@ struct FolderSyncBlockersSection: View {
             }
           }
         }
-        if blockers.count > Self.maxDisplayedBlockers {
-          Text(
-            verbatim:
-              "Showing first \(Self.maxDisplayedBlockers) of \(blockers.count) items"
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
+        if blockers.count > limit {
+          Text(verbatim: "Showing first \(limit) of \(blockers.count) items")
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
       }
+    }
+  }
+
+  private var headerRow: some View {
+    HStack(spacing: 6) {
+      Image(systemName: symbolName)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+      Text(verbatim: title)
+        .font(.subheadline.weight(.semibold))
+      Spacer()
+      Picker("Max Sync Blockers Shown", selection: $limit) {
+        ForEach(CloudVitalsViewModel.allowedSyncBlockersLimits, id: \.self) { count in
+          Text(verbatim: "First \(count)").tag(count)
+        }
+      }
+      .labelsHidden()
+      .controlSize(.small)
+      .frame(width: 92)
+      FolderPillBadge(label: "\(blockers.count)", tint: badgeTint)
     }
   }
 
@@ -270,15 +302,21 @@ struct FolderSyncBlockersSection: View {
   }
 
   private func categoryBadge(for kind: SyncBlockerKind) -> (label: String, tint: Color) {
+    if isCompatibilityOnly {
+      return ("Windows Compat", .secondary)
+    }
     switch kind {
-    case .illegalCharacter: ("Illegal Character", .orange)
-    case .trailingWhitespaceOrDot: ("Trailing Space/Dot", .orange)
-    case .pathTooLong: ("Path Too Long", .red)
-    case .appleDoubleMetadata: ("AppleDouble", .secondary)
+    case .illegalCharacter: return ("Illegal Character", .orange)
+    case .trailingWhitespaceOrDot: return ("Trailing Space/Dot", .orange)
+    case .pathTooLong: return ("Path Too Long", .red)
+    case .appleDoubleMetadata: return ("AppleDouble", .secondary)
     }
   }
 
   private func guidanceText(for blocker: SyncBlocker, fileName: String) -> String {
+    if isCompatibilityOnly {
+      return blocker.detail
+    }
     switch blocker.kind {
     case .illegalCharacter:
       let ext = URL(fileURLWithPath: fileName).pathExtension.lowercased()
@@ -292,49 +330,8 @@ struct FolderSyncBlockersSection: View {
     case .pathTooLong:
       return "\(blocker.detail) Shorten the filename or move it into a shallower folder."
     case .appleDoubleMetadata:
-      return "\(blocker.detail) Safe to delete this hidden macOS metadata file."
-    }
-  }
-}
-
-/// Grouped card displaying sample untracked or errored relative paths with Finder reveal.
-struct FolderSamplePathsSection: View {
-  let rootPath: String
-  let title: String
-  let symbolName: String
-  let tint: Color
-  let paths: [String]
-
-  var body: some View {
-    if !paths.isEmpty {
-      VStack(alignment: .leading, spacing: 10) {
-        HealthSectionHeader(
-          title: title,
-          symbolName: symbolName,
-          summaryLabel: "\(paths.count)",
-          summaryTint: tint
-        )
-        FolderGroupedCard {
-          ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
-            HStack(spacing: 8) {
-              Text(verbatim: path)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-              RevealInFinderIconButton(rootPath: rootPath, relativePath: path)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            if index < paths.count - 1 {
-              Divider()
-                .padding(.leading, 14)
-            }
-          }
-        }
-      }
+      return "\(blocker.detail) macOS resource-fork metadata file; usually safe to delete "
+        + "after confirming it is not needed."
     }
   }
 }

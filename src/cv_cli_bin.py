@@ -25,6 +25,8 @@ import mk_status
 
 #: Executable permissions for the installed CLI binary (`rwxr-xr-x`).
 CLI_BIN_MODE: Final = 0o755
+#: Upper bound on the built CLI binary size accepted by `read_bytes_nofollow` (128 MiB).
+CLI_BIN_MAX_BYTES: Final = 128 * 1024 * 1024
 #: Default user-local bin directory relative to home (`~/.local/bin`).
 _DEFAULT_BIN_PARTS: Final = (".local", "bin")
 #: Bare tilde standing for the host's home directory.
@@ -136,7 +138,10 @@ def install_cli_binary(
     source = build_cli_binary(host, layout, package) if built is None else built
     cli_bin_dir.mkdir(parents=True, exist_ok=True)
     dest = cli_binary_path(cli_bin_dir, layout)
-    atomic_write.replace_bytes(dest, source.read_bytes(), mode=CLI_BIN_MODE)
+    binary_bytes = atomic_write.read_bytes_nofollow(
+        source, max_bytes=CLI_BIN_MAX_BYTES
+    ).data
+    atomic_write.replace_bytes(dest, binary_bytes, mode=CLI_BIN_MODE)
     print(
         f"installed {layout.extras['cli_executable']} CLI at {dest}",
         file=host.out,

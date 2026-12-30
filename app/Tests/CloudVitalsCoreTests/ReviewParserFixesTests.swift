@@ -2,11 +2,14 @@ import CloudVitalsCore
 import Foundation
 import Testing
 
-@Test func parseUnifiedLogErrorsKeepsMostRecentDistinctWithoutStarvation() {
+@Test func parseUnifiedLogErrorsPreservesDuplicatesWhileCappingUniqueGroups() {
   let prefix = "2026-12-27 04:10:"
   let suffix =
     ".000 E  fileproviderd[101:1] [com.apple.FileProvider:default] [ERROR] Repeated noise"
-  var lines = ["Timestamp Ty Process[PID:TID]"]
+  var lines = [
+    "Timestamp Ty Process[PID:TID]",
+    "2026-12-27 04:09:00.000 E  fileproviderd[101:0] [com.apple.FileProvider:default] [ERROR] Old dropped",
+  ]
   for sec in 0..<25 {
     lines.append("\(prefix)\(String(format: "%02d", sec))\(suffix)")
   }
@@ -17,11 +20,12 @@ import Testing
     "2026-12-27 04:11:02.000 E  fileproviderd[101:3] [com.apple.FileProvider:default] [ERROR] New 2"
   )
 
-  let parsed = FileProviderParsers.parseUnifiedLogErrors(lines.joined(separator: "\n"), limit: 5)
-  #expect(parsed.count == 3)
-  #expect(parsed[0].contains("04:10:24") && parsed[0].contains("Repeated noise"))
-  #expect(parsed[1].contains("New 1"))
-  #expect(parsed[2].contains("New 2"))
+  let parsed = FileProviderParsers.parseUnifiedLogErrors(lines.joined(separator: "\n"), limit: 3)
+  #expect(parsed.count == 27)
+  #expect(!parsed.contains { $0.contains("Old dropped") })
+  let grouped = FileProviderLogParser.parseAndGroup(parsed)
+  #expect(grouped.count == 3)
+  #expect(grouped.first { $0.message.contains("Repeated noise") }?.count == 25)
   #expect(FileProviderParsers.parseUnifiedLogErrors("   \n", limit: 5).isEmpty)
 }
 
@@ -84,7 +88,7 @@ import Testing
       Completed: 100 of 400
       fs->fp: upload 1
       fp→fs: download 2
-      item:g-1 error:excludedFromSync next:'never'
+      item:g-1 next:'never'
     ==== com.microsoft.OneDrive.FileProvider (OneDrive) ====
       mount: /Volumes/Test/CloudStorage/OneDrive
       extension: alive (200)
@@ -256,4 +260,28 @@ import Testing
   #expect(CLIFormatter.encodeCompactJSON(["a": 1]) == "{\"a\":1}")
   #expect(CLIFormatter.encodeCompactJSON(Double.nan) == "{}")
   #expect(CLIFormatter.encodeErrorJSON("bad input").contains("\"error\""))
+}
+
+@Test func dumpParserAccumulatesRepeatedDomainsAndSaturatesOverflow() {
+  let dump = """
+    ==== com.google.drivefs.fpext (Google Drive) ====
+      mount: /Volumes/Test/CloudStorage/GoogleDrive
+      extension: alive (100)
+      Completed: 9223372036854775800 of 9223372036854775807
+      fs->fp: upload 1
+    ==== com.google.drivefs.fpext (Google Drive) ====
+      mount: /Volumes/Test/CloudStorage/GoogleDrive
+      extension: alive (100)
+      Completed: 100 of 100
+      fp->fs: download 2
+    """
+  let summary = FileProviderParsers.parseDumpSummary(dump)
+  #expect(
+    summary.domainTransferProgress["com.google.drivefs.fpext"]
+      == TransferProgress(completedBytes: Int64.max, totalBytes: Int64.max, activeJobCount: 2)
+  )
+  #expect(
+    summary.transferProgress
+      == TransferProgress(completedBytes: Int64.max, totalBytes: Int64.max, activeJobCount: 2)
+  )
 }

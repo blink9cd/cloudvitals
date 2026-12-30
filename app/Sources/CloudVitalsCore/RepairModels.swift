@@ -89,6 +89,26 @@ public enum RepairStatus: String, Sendable, Equatable, Codable, CaseIterable {
   case failed
 }
 
+/// Live progress update emitted while `RepairEngine.execute` runs.
+public struct RepairProgress: Sendable, Equatable {
+  /// Number of items completed so far (`0` for indeterminate service steps).
+  public let completed: Int
+  /// Total number of items to process (`0` for indeterminate service steps).
+  public let total: Int
+  /// Short human-readable phase description (for example, `"Evicting uploaded files..."`).
+  public let phase: String
+  /// Current filename or target item being processed, if applicable.
+  public let currentItem: String?
+
+  /// Creates a repair progress snapshot.
+  public init(completed: Int = 0, total: Int = 0, phase: String, currentItem: String? = nil) {
+    self.completed = completed
+    self.total = total
+    self.phase = phase
+    self.currentItem = currentItem
+  }
+}
+
 /// Outcome returned by `RepairEngine.execute`.
 public struct RepairOutcome: Sendable, Equatable, Codable {
   /// Final repair status.

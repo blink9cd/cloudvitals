@@ -4,7 +4,7 @@ import Foundation
 /// Namespace exposing the CloudVitalsLive package version for downstream executables.
 public enum CloudVitalsLiveMarker: Sendable {
   /// Semantic package version string.
-  public static let version = "0.3.0"
+  public static let version = "0.4.1"
 }
 
 /// High-level service orchestrating CloudVitals diagnostics, folder scans, and safe repairs.
@@ -55,10 +55,64 @@ public struct CloudVitalsService: Sendable {
   /// Runs read-only FileProvider, FSEvents, snapshot, and provider diagnostics.
   public func runDoctor(
     path: String? = nil,
-    providerID: String? = nil
+    providerID: String? = nil,
+    logWindow: String = "1h",
+    logLimit: Int = 50
   ) throws -> DiagnosticReport {
     var degradedProbes: [String] = []
     let processList = try processes.listProcesses()
+    let scoped = collectScopedDomainState(
+      providerID: providerID,
+      degradedProbes: &degradedProbes
+    )
+    let resolvedTarget = path.map(expandPath)
+    let checkTarget =
+      resolvedTarget
+      ?? scoped.domains.first(where: {
+        !$0.mountPath.isEmpty && !$0.mountPath.hasPrefix("<FPFS>")
+      })?.mountPath
+    let snapshotCheck = checkTarget.flatMap {
+      runSnapshotCheck(at: $0, degradedProbes: &degradedProbes)
+    }
+    let allLogErrors = readRecentFileProviderErrors(
+      logWindow: Self.validatedLogWindow(logWindow),
+      logLimit: Self.clampedLogLimit(logLimit),
+      degradedProbes: &degradedProbes
+    )
+    let installedProviders = buildInstalledProviders(
+      domains: scoped.domains,
+      extensions: scoped.extensions,
+      providerID: providerID
+    )
+
+    return DiagnosticsEngine.evaluate(
+      processes: processList,
+      domains: scoped.domains,
+      snapshotCheck: snapshotCheck,
+      dumpSummary: scoped.dump,
+      driveState: readProviderEngineState(providerID: providerID),
+      targetPath: checkTarget,
+      extensions: scoped.extensions,
+      recentFileProviderErrors: filterLogErrors(allLogErrors, byProviderID: providerID),
+      currentUID: processes.currentUID,
+      degradedProbes: degradedProbes,
+      extraFindings: scoped.extraFindings,
+      canceledUploads: readCanceledUploads(providerID: providerID),
+      installedProviders: installedProviders
+    )
+  }
+
+  private struct ScopedDomainState {
+    let domains: [DomainInfo]
+    let extensions: [ExtensionStatus]
+    let dump: DumpSummary?
+    let extraFindings: [DiagnosticFinding]
+  }
+
+  private func collectScopedDomainState(
+    providerID: String?,
+    degradedProbes: inout [String]
+  ) -> ScopedDomainState {
     let allExtensions = listPluginkitExtensions(degradedProbes: &degradedProbes)
     let scopedExtensions = filterExtensions(allExtensions, byProviderID: providerID)
     let isProviderScoped = !(providerID?.isEmpty ?? true)
@@ -68,57 +122,49 @@ public struct CloudVitalsService: Sendable {
       degradedProbes: &degradedProbes
     )
     let mounts = (try? fileSystem.listDomainMounts()) ?? []
-    let allDomains = DomainMerger.merge(
-      dumpDomains: rawDump?.domains ?? [],
-      mountPaths: mounts
-    )
+    let allDomains = DomainMerger.merge(dumpDomains: rawDump?.domains ?? [], mountPaths: mounts)
     let filteredDomains = filterDomains(allDomains, byProviderID: providerID)
     let scopedDump = filterDumpSummary(
       rawDump,
       matchingDomains: filteredDomains,
       providerID: providerID
     )
-
     let extraFindings = unknownProviderFindings(
       providerID: providerID,
       filteredDomains: filteredDomains,
       scopedExtensions: scopedExtensions
     )
-
-    let resolvedTarget = path.map(expandPath)
-    let firstMount = filteredDomains.first(where: { !$0.mountPath.isEmpty })?.mountPath
-    let checkTarget = resolvedTarget ?? firstMount
-    let snapshotCheck = checkTarget.flatMap {
-      runSnapshotCheck(at: $0, degradedProbes: &degradedProbes)
-    }
-    let driveState = readProviderEngineState(providerID: providerID)
-    let allLogErrors = readRecentFileProviderErrors(degradedProbes: &degradedProbes)
-    let scopedLogErrors = filterLogErrors(allLogErrors, byProviderID: providerID)
-
-    return DiagnosticsEngine.evaluate(
-      processes: processList,
+    return ScopedDomainState(
       domains: filteredDomains,
-      snapshotCheck: snapshotCheck,
-      dumpSummary: scopedDump,
-      driveState: driveState,
-      targetPath: resolvedTarget,
       extensions: scopedExtensions,
-      recentFileProviderErrors: scopedLogErrors,
-      currentUID: processes.currentUID,
-      degradedProbes: degradedProbes,
+      dump: scopedDump,
       extraFindings: extraFindings
     )
   }
 
   /// Scans `path` without materializing dataless files and aggregates upload progress.
-  public func inspectFolder(path: String) throws -> FolderSyncReport {
+  public func inspectFolder(
+    path: String,
+    maxLargestLocalFiles: Int = CloudVitalsService.defaultLargestLocalFilesLimit,
+    onProgress: (@Sendable (FolderScanProgress) -> Void)? = nil,
+    shouldStop: (@Sendable () -> Bool)? = nil
+  ) throws -> FolderSyncReport {
     let resolvedPath = expandPath(path)
-    let entries = try fileSystem.scanFolder(at: resolvedPath)
-    let progress = isInsideCloudStorage(resolvedPath) ? readDumpSummary()?.transferProgress : nil
+    let entries = try fileSystem.scanFolder(
+      at: resolvedPath,
+      onProgress: onProgress,
+      shouldStop: shouldStop
+    )
+    let progress =
+      shouldStop?() == true
+      ? nil
+      : folderTransferProgress(for: resolvedPath, shouldStop: shouldStop)
+    let clampedLimit = Self.clampedLargestLocalFilesLimit(maxLargestLocalFiles)
     return FolderStatusAggregator.aggregate(
       rootPath: resolvedPath,
       entries: entries,
-      transferProgress: progress
+      transferProgress: progress,
+      maxLargestLocalFiles: clampedLimit
     )
   }
 
@@ -131,7 +177,15 @@ public struct CloudVitalsService: Sendable {
   public func lintFolder(path: String) throws -> [SyncBlocker] {
     let resolvedPath = expandPath(path)
     let entries = try fileSystem.scanFolder(at: resolvedPath)
-    return FilenameLint.scan(entries: entries)
+    let isICloud = FolderStatusAggregator.isICloudPath(resolvedPath)
+    let lintEntries =
+      isICloud
+      ? entries.filter { !FolderStatusAggregator.isInsideAppleMediaBundle($0.relativePath) }
+      : entries
+    return FilenameLint.scan(
+      entries: lintEntries,
+      profile: FilenameLint.profile(forRootPath: resolvedPath)
+    )
   }
 
   /// Validates preconditions and builds a previewable `RepairPlan` without mutating host state.
@@ -146,8 +200,12 @@ public struct CloudVitalsService: Sendable {
   }
 
   /// Executes a validated `RepairPlan` or returns a `.previewed` outcome when `dryRun` is `true`.
-  public func executeRepair(plan: RepairPlan, dryRun: Bool) -> RepairOutcome {
-    makeRepairEngine().execute(plan: plan, dryRun: dryRun)
+  public func executeRepair(
+    plan: RepairPlan,
+    dryRun: Bool,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
+    makeRepairEngine().execute(plan: plan, dryRun: dryRun, onProgress: onProgress)
   }
 }
 
@@ -162,14 +220,22 @@ extension CloudVitalsService {
     )
   }
 
-  private func readDumpSummary(extensions: [ExtensionStatus]? = nil) -> DumpSummary? {
+  func readDumpSummary(
+    extensions: [ExtensionStatus]? = nil,
+    shouldStop: (@Sendable () -> Bool)? = nil
+  ) -> DumpSummary? {
     var ignoredProbes: [String] = []
-    return readDumpSummary(extensions: extensions, degradedProbes: &ignoredProbes)
+    return readDumpSummary(
+      extensions: extensions,
+      shouldStop: shouldStop,
+      degradedProbes: &ignoredProbes
+    )
   }
 
   private func readDumpSummary(
     extensions: [ExtensionStatus]? = nil,
     allowUnfilteredFallback: Bool = true,
+    shouldStop: (@Sendable () -> Bool)? = nil,
     degradedProbes: inout [String]
   ) -> DumpSummary? {
     let allExtensions = extensions ?? listPluginkitExtensions(degradedProbes: &degradedProbes)
@@ -180,7 +246,13 @@ extension CloudVitalsService {
     guard !providers.isEmpty || allowUnfilteredFallback else {
       return nil
     }
-    guard let rawOutput = runProviderDumps(for: providers, degradedProbes: &degradedProbes) else {
+    guard
+      let rawOutput = runProviderDumps(
+        for: providers,
+        shouldStop: shouldStop,
+        degradedProbes: &degradedProbes
+      )
+    else {
       return nil
     }
 
@@ -198,44 +270,38 @@ extension CloudVitalsService {
 
   private func runProviderDumps(
     for providers: [String],
+    shouldStop: (@Sendable () -> Bool)? = nil,
     degradedProbes: inout [String]
   ) -> String? {
     if providers.isEmpty {
-      guard
-        let result = try? runner.run(
-          executable: Self.fileProviderCtlPath,
-          arguments: ["dump", "-l"],
-          timeoutSeconds: Self.dumpTimeoutSeconds
-        )
-      else {
-        degradedProbes.append("fileproviderctl-dump: failed to launch")
-        return nil
-      }
-      if result.timedOut {
-        degradedProbes.append("fileproviderctl-dump: timed out")
-        return nil
-      }
-      return result.stdout.isEmpty ? nil : result.stdout
+      if shouldStop?() == true { return nil }
+      let result = try? runner.run(
+        executable: Self.fileProviderCtlPath,
+        arguments: ["dump", "-l"],
+        timeoutSeconds: Self.dumpTimeoutSeconds
+      )
+      return extractProbeOutput(
+        result,
+        probeName: "fileproviderctl-dump",
+        degradedProbes: &degradedProbes
+      )
     }
-    let chunks = providers.compactMap { providerID -> String? in
-      guard Self.isValidProviderID(providerID) else {
-        return nil
+    var chunks: [String] = []
+    for providerID in providers {
+      if shouldStop?() == true { return nil }
+      guard Self.isValidProviderID(providerID) else { continue }
+      let result = try? runner.run(
+        executable: Self.fileProviderCtlPath,
+        arguments: ["dump", "-l", providerID],
+        timeoutSeconds: Self.dumpTimeoutSeconds
+      )
+      if let output = extractProbeOutput(
+        result,
+        probeName: "fileproviderctl-dump(\(providerID))",
+        degradedProbes: &degradedProbes
+      ) {
+        chunks.append(output)
       }
-      guard
-        let result = try? runner.run(
-          executable: Self.fileProviderCtlPath,
-          arguments: ["dump", "-l", providerID],
-          timeoutSeconds: Self.dumpTimeoutSeconds
-        )
-      else {
-        degradedProbes.append("fileproviderctl-dump(\(providerID)): failed to launch")
-        return nil
-      }
-      if result.timedOut {
-        degradedProbes.append("fileproviderctl-dump(\(providerID)): timed out")
-        return nil
-      }
-      return result.stdout.isEmpty ? nil : result.stdout
     }
     return chunks.isEmpty ? nil : chunks.joined(separator: "\n")
   }
@@ -262,12 +328,16 @@ extension CloudVitalsService {
     return FileProviderParsers.parsePluginkitOutput(result.stdout)
   }
 
-  private func readRecentFileProviderErrors(degradedProbes: inout [String]) -> [String] {
+  private func readRecentFileProviderErrors(
+    logWindow: String,
+    logLimit: Int,
+    degradedProbes: inout [String]
+  ) -> [String] {
     guard
       let result = try? runner.run(
         executable: Self.logPath,
         arguments: [
-          "show", "--last", "5m", "--style", "compact", "--predicate",
+          "show", "--last", logWindow, "--style", "compact", "--predicate",
           "subsystem == \"com.apple.FileProvider\" AND messageType >= error",
         ],
         timeoutSeconds: Self.logTimeoutSeconds
@@ -287,7 +357,7 @@ extension CloudVitalsService {
     guard !result.stdout.isEmpty else {
       return []
     }
-    return FileProviderParsers.parseUnifiedLogErrors(result.stdout)
+    return FileProviderParsers.parseUnifiedLogErrors(result.stdout, limit: logLimit)
   }
 
   private func runSnapshotCheck(
@@ -297,39 +367,20 @@ extension CloudVitalsService {
     guard !targetPath.isEmpty else {
       return nil
     }
+    let result = try? runner.run(
+      executable: Self.fileProviderCtlPath,
+      arguments: ["check", "-P", "-v", "-a", targetPath],
+      timeoutSeconds: Self.checkTimeoutSeconds
+    )
     guard
-      let result = try? runner.run(
-        executable: Self.fileProviderCtlPath,
-        arguments: ["check", "-P", "-v", "-a", targetPath],
-        timeoutSeconds: Self.checkTimeoutSeconds
+      let stdout = extractProbeOutput(
+        result,
+        probeName: "fileproviderctl-check",
+        degradedProbes: &degradedProbes
       )
     else {
-      degradedProbes.append("fileproviderctl-check: failed to launch")
       return nil
     }
-    if result.timedOut {
-      degradedProbes.append("fileproviderctl-check: timed out")
-      return nil
-    }
-    guard !result.stdout.isEmpty else {
-      return nil
-    }
-    return FileProviderParsers.parseCheckOutput(result.stdout)
-  }
-
-  private func readProviderEngineState(providerID: String?) -> DriveEngineState? {
-    let matchingAdapters: [any ProviderAdapter]
-    if let providerID, !providerID.isEmpty {
-      let needle = providerID.lowercased()
-      matchingAdapters = adapters.filter { $0.providerID.lowercased() == needle }
-    } else {
-      matchingAdapters = adapters
-    }
-    for adapter in matchingAdapters {
-      if let state = try? adapter.readEngineState() {
-        return state
-      }
-    }
-    return nil
+    return FileProviderParsers.parseCheckOutput(stdout)
   }
 }

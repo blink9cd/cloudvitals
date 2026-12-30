@@ -40,7 +40,15 @@ enum TrayIconDrawing {
   }
 
   /// Renders the composite menu-bar label with template glyph, optional count, and status dot.
+  ///
+  /// When healthy (`.good`) with no active problems, returns the plain monochrome template icon
+  /// without a status dot, matching the other menu-bar trays.
   static func barImage(light: Light, problemCount: Int, spoken: String) -> NSImage {
+    if light == .good && problemCount <= 0 {
+      let image = templateImage()
+      image.accessibilityDescription = spoken
+      return image
+    }
     let countText: String? =
       problemCount <= 0
       ? nil

@@ -27,6 +27,31 @@ public protocol ProcessRunning: Sendable {
   func run(executable: String, arguments: [String], timeoutSeconds: Double) throws -> ProcessResult
 }
 
+/// Live progress snapshot emitted while `FileSystemScanning.scanFolder` traverses a folder.
+public struct FolderScanProgress: Sendable, Equatable {
+  /// Number of regular files scanned so far.
+  public let filesScanned: Int
+  /// Number of subdirectories traversed so far.
+  public let foldersScanned: Int
+  /// Total logical file bytes accumulated so far.
+  public let bytesScanned: Int64
+  /// Relative path of the folder currently being walked (empty string for root).
+  public let currentFolder: String
+
+  /// Creates a folder scan progress snapshot.
+  public init(
+    filesScanned: Int,
+    foldersScanned: Int,
+    bytesScanned: Int64,
+    currentFolder: String
+  ) {
+    self.filesScanned = filesScanned
+    self.foldersScanned = foldersScanned
+    self.bytesScanned = bytesScanned
+    self.currentFolder = currentFolder
+  }
+}
+
 /// Seam for inspecting `~/Library/CloudStorage` and performing safe staging/clone operations.
 public protocol FileSystemScanning: Sendable {
   /// Runtime-derived path to `~/Library/CloudStorage`.
@@ -38,6 +63,12 @@ public protocol FileSystemScanning: Sendable {
   func listDomainMounts() throws -> [String]
   /// Scans `path` and returns cloud metadata for entries without materializing dataless files.
   func scanFolder(at path: String) throws -> [FileSyncMetadata]
+  /// Scans `path` with optional live progress updates and cooperative early-stop checks.
+  func scanFolder(
+    at path: String,
+    onProgress: (@Sendable (FolderScanProgress) -> Void)?,
+    shouldStop: (@Sendable () -> Bool)?
+  ) throws -> [FileSyncMetadata]
   /// Reads cloud sync metadata for a single filesystem entry.
   func itemMetadata(at path: String) throws -> FileSyncMetadata
   /// Returns available volume capacity in bytes for `path`.
@@ -62,6 +93,15 @@ extension FileSystemScanning {
   /// Default implementation assuming same-volume storage for test doubles.
   public func sameVolume(pathA: String, pathB: String) -> Bool {
     true
+  }
+
+  /// Default implementation forwarding progress-aware scans to `scanFolder(at:)`.
+  public func scanFolder(
+    at path: String,
+    onProgress: (@Sendable (FolderScanProgress) -> Void)?,
+    shouldStop: (@Sendable () -> Bool)?
+  ) throws -> [FileSyncMetadata] {
+    try scanFolder(at: path)
   }
 }
 
@@ -101,4 +141,13 @@ public protocol ProviderAdapter: Sendable {
 
   /// Reads provider-specific sync engine diagnostics, or returns `nil` if unavailable.
   func readEngineState() throws -> DriveEngineState?
+  /// Reads leftover canceled upload files for this provider, or returns `nil` if unavailable.
+  func readCanceledUploads() -> CanceledUploadsSummary?
+}
+
+extension ProviderAdapter {
+  /// Default implementation for providers without a local canceled-uploads directory.
+  public func readCanceledUploads() -> CanceledUploadsSummary? {
+    nil
+  }
 }

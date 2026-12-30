@@ -4,9 +4,9 @@ The generic steps behind a small signed macOS app built from a Swift package and
 under launchd: build it, assemble its `.app` bundle, sign and verify it, and put it in
 place. It is a shared library with no command line, like `launchd_agent`; an app's own
 CLI supplies its names, its package, its folders, and its messages, and calls these
-steps. The menubar command calls it, through `menubar_kit`
+steps. `cloudvitals.py` calls it, through `menubar_kit`
 ([`menubar_kit.md`](../menubar_kit/menubar_kit.md)), to build, sign, and install
-Crashwarden.app, its Swift menu-bar app.
+CloudVitals.app, its Swift menu-bar app.
 
 ## Why a library
 
@@ -26,7 +26,7 @@ uses them.
 The modules live in `src/`. A caller reaches them by importing `signed_app.py`, the front
 module beside it, which puts `src/` on `sys.path` and then the shared libraries those
 modules import (`atomic_write`, `bounded_run`, `launchd_agent`, swift_gate's `src/` and `inkscape_locate`), each at one
-fixed place directly under the project root. The menubar command finds `signed_app.py`
+fixed place directly under the project root. `cloudvitals.py` finds `signed_app.py`
 the same way, in the folder of that name at the root.
 
 | Module | What it holds |

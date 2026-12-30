@@ -2,9 +2,9 @@
 
 Gate a SwiftPM package: a strict build, its tests, and 100% **region** coverage, at the one
 macOS deployment floor the repository configures and in Swift language mode 6. In this
-repository it gates the menu-bar app's Swift package, `menubar/app`, and the shared kit's,
+repository it gates the menu-bar app's Swift package, `app`, and the shared kit's,
 `menubar_kit/swift`, and its signing-setting reader and redaction are what signed_app uses
-to sign Crashwarden.app.
+to sign CloudVitals.app.
 
 Every `Package.swift` under `--path` is one package, gated in turn through five stages: the
 manifest dump, the coverage-marker scan, the build, the tests, and the coverage measurement.

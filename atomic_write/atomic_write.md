@@ -15,9 +15,9 @@ whole until one indivisible step swaps in the new one.
 
 ## Who calls it
 
-crashkeep writes its config, its run record and each archived copy through it;
-crashsieve writes its store, its ledger, its alert record and each captured
-report and checksum file.
+`cloudvitals.py` (through `menubar_kit` and `signed_app`) and `cv_cli_bin.py`
+write settings, LaunchAgent plists, and the installed `cloudvitals` CLI binary
+through it.
 
 ## Why it exists rather than being re-typed
 
@@ -57,8 +57,8 @@ that silently stops matching.
 ## Using it
 
 Put its folder, `atomic_write/` directly under the repository root, on `sys.path`, as
-each command here does through its bounded library search (crashkeep's `ck_libs` and
-crashsieve's `cs_libs`); a library beside it reaches it as it reaches every sibling
+each command here does through its bounded library search (`cloudvitals.py` and
+`menubar_kit`); a library beside it reaches it as it reaches every sibling
 library, by inserting its sibling folder. Then call `replace_text` or
 `replace_bytes`. Both take the whole new contents; neither appends.
 To make a file that must never be written over, call `create_bytes` instead.
@@ -81,9 +81,9 @@ bit from a file that had one and ignore the umask on a file that had none.
 Some writers must ask, as late as possible, whether the replace should still
 happen. A writer that re-reads the target and compares its digest with the one
 taken when it read it refuses a concurrent writer's edit rather than
-overwriting it, and takes the `before_rename` keyword to do so. crashsieve's
-`--mode capture` uses it the other way round: it copies a report into the
-evidence folder only while nothing is at the target yet.
+overwriting it, and takes the `before_rename` keyword to do so. A create-only
+caller uses it the other way round: it writes into a folder only while nothing
+is at the target yet.
 
 The check is handed the staging file once it holds its final bytes, carries its
 final mode and has been fsynced, and it runs immediately before the rename. That

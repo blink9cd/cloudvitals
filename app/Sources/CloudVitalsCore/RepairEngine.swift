@@ -113,15 +113,19 @@ public struct RepairEngine: Sendable {
   }
 
   /// Executes a validated `RepairPlan`, or returns `.previewed` without mutating state on dry run.
-  public func execute(plan: RepairPlan, dryRun: Bool) -> RepairOutcome {
+  public func execute(
+    plan: RepairPlan,
+    dryRun: Bool,
+    onProgress: (@Sendable (RepairProgress) -> Void)? = nil
+  ) -> RepairOutcome {
     if dryRun {
       return outcome(.previewed, plan, [], "Dry run preview only; no changes were made.")
     }
     switch plan.request.action {
-    case .bounceFileProvider: return executeBounce(plan: plan)
-    case .retriggerUntracked: return executeRetrigger(plan: plan)
-    case .restartProvider: return executeRestart(plan: plan)
-    case .evictUploaded: return executeEvict(plan: plan)
+    case .bounceFileProvider: return executeBounce(plan: plan, onProgress: onProgress)
+    case .retriggerUntracked: return executeRetrigger(plan: plan, onProgress: onProgress)
+    case .restartProvider: return executeRestart(plan: plan, onProgress: onProgress)
+    case .evictUploaded: return executeEvict(plan: plan, onProgress: onProgress)
     }
   }
 }
@@ -205,16 +209,17 @@ extension RepairEngine {
       keepStaging
       ? "Preserve \(staging) as requested by keepStaging."
       : "Remove \(staging) once upload verification succeeds."
+    let stagedWord = count == 1 ? "file" : "files"
     return [
       step(
         StepID.stageUntracked,
         "Stage untracked files",
-        "Move \(count) untracked file(s) to \(staging) while preserving relative paths."
+        "Move \(pluralize(count, "untracked file")) to \(staging) while preserving relative paths."
       ),
       step(
         StepID.cloneBack,
         "APFS clone back",
-        "Copy-on-write clone staged file(s) back into \(target)."
+        "Copy-on-write clone staged \(stagedWord) back into \(target)."
       ),
       step(
         StepID.verifyUpload,
@@ -265,6 +270,9 @@ extension RepairEngine {
     guard !evictable.isEmpty else { throw RepairError.nothingToEvict(target) }
     let targetPrefix = target + "/"
     let affected = try evictable.map { entry -> String in
+      guard isValidRelativePath(entry.relativePath) else {
+        throw RepairError.pathOutsideCloudStorage(entry.relativePath)
+      }
       let candidate = normalizePath("\(target)/\(entry.relativePath)")
       guard candidate.hasPrefix(targetPrefix) else {
         throw RepairError.pathOutsideCloudStorage(entry.relativePath)
@@ -276,7 +284,7 @@ extension RepairEngine {
     let evictStep = step(
       StepID.evictUploaded,
       "Evict uploaded local copies",
-      "Evict \(affected.count) verified-uploaded file(s) to reclaim \(formattedBytes) of local SSD space."
+      "Evict \(pluralize(affected.count, "verified-uploaded file")) to reclaim \(formattedBytes) of local SSD space."
     )
     return RepairPlan(request: request, steps: [evictStep], affectedPaths: affected)
   }

@@ -106,8 +106,8 @@ public enum FileProviderParsers {
     return statuses
   }
 
-  /// Parses `log show --style compact` output for `com.apple.FileProvider` errors, keeping the
-  /// most recent `limit` distinct error groups in chronological order.
+  /// Parses `log show --style compact` output for `com.apple.FileProvider` errors, keeping all
+  /// entries belonging to the most recent `limit` distinct error groups in chronological order.
   public static func parseUnifiedLogErrors(_ output: String, limit: Int = 20) -> [String] {
     let effectiveLimit = max(0, limit)
     guard effectiveLimit > 0 else { return [] }
@@ -118,27 +118,26 @@ public enum FileProviderParsers {
       .filter { !$0.isEmpty && !$0.hasPrefix("Timestamp ") }
     guard !nonEmptyLines.isEmpty else { return [] }
 
-    var seenKeys: Set<String> = []
-    var recentDistinctReversed: [String] = []
-    recentDistinctReversed.reserveCapacity(effectiveLimit)
+    var seenGroupIDs: Set<String> = []
+    var keptReversed: [String] = []
 
     for line in nonEmptyLines.reversed() {
-      let groupID = FileProviderLogParser.parseAndGroup([line])[0].id
-      if seenKeys.insert(groupID).inserted {
-        recentDistinctReversed.append(line)
-        if recentDistinctReversed.count >= effectiveLimit {
-          break
-        }
+      if let groupID = FileProviderLogParser.parseAndGroup([line]).first?.id,
+        seenGroupIDs.contains(groupID) || seenGroupIDs.count < effectiveLimit
+      {
+        seenGroupIDs.insert(groupID)
+        keptReversed.append(line)
       }
     }
-    return recentDistinctReversed.reversed()
+    return keptReversed.reversed()
   }
 }
 
 extension FileProviderParsers {
   fileprivate static func parseFailedCounts(_ line: String) -> (failed: Int, total: Int)? {
-    guard let markerRange = line.range(of: "failed on ") else { return nil }
-    let token = line[markerRange.upperBound...].split(separator: " ")[0]
+    guard let markerRange = line.range(of: "failed on "),
+      let token = line[markerRange.upperBound...].split(separator: " ").first
+    else { return nil }
     let parts = token.split(separator: "/")
     guard parts.count == 2, let failed = Int(parts[0]), let total = Int(parts[1]) else {
       return nil
@@ -147,8 +146,9 @@ extension FileProviderParsers {
   }
 
   fileprivate static func parseSucceededCount(_ line: String) -> Int? {
-    guard let markerRange = line.range(of: "succeeded on ") else { return nil }
-    let token = line[markerRange.upperBound...].split(separator: " ")[0]
+    guard let markerRange = line.range(of: "succeeded on "),
+      let token = line[markerRange.upperBound...].split(separator: " ").first
+    else { return nil }
     return Int(token)
   }
 

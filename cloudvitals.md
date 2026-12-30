@@ -15,7 +15,7 @@ and executes verified, read-only-by-default repairs.
   - `CloudVitalsLive`: macOS host seams (`Process`, `URLResourceKey`, `clonefile`, and
     provider adapters for Google Drive, OneDrive, and Dropbox).
   - `cloudvitals`: standalone CLI binary (`domains`, `doctor`, `status`, `lint`, `fix`).
-  - `cloudvitals-menubar`: SwiftUI menu-bar tray and 3-tab diagnostic window packaged into
+  - `cloudvitals-menubar`: SwiftUI menu-bar tray and 4-tab diagnostic window packaged into
     `CloudVitals.app`.
 - **`cloudvitals.py`**: installer, bundler, and status wrapper reusing
   `menubar_kit` and `signed_app`.
@@ -70,9 +70,9 @@ cloudvitals fix --action restart-provider --provider google-drive --yes
 | Command | Required Options | Optional Flags | Behavior |
 | --- | --- | --- | --- |
 | `domains` | (none) | `--json` | Lists discovered FileProvider domains and active extension PIDs. |
-| `doctor` | (none) | `--path DIR`, `--provider ID`, `--json` | Runs read-only diagnostics (stale FSEvents, snapshot drift, stuck retries, CPU watchdog, disabled extensions, recent `com.apple.FileProvider` unified log errors, and Google Drive sync logs). |
-| `status` | `--path DIR` | `--watch`, `--interval N` (default `5`), `--json` | Aggregates uploaded, uploading, untracked, excluded, error, and sync-blocker counts plus local disk vs. cloud-only size breakdowns per subfolder. |
-| `lint` | `--path DIR` | `--json` | Scans for sync-blocking filenames and paths (illegal characters, trailing spaces or dots, path length limits, and stray `._*` AppleDouble files). Exits `0` when clean and `1` when blockers are found. |
+| `doctor` | (none) | `--path DIR`, `--provider ID`, `--json` | Runs read-only diagnostics (stale FSEvents, snapshot drift, stuck retries, CPU watchdog, disabled extensions, recent `com.apple.FileProvider` unified log errors, Google Drive `DriveFS/canceled_uploads` leftovers, and provider sync logs). |
+| `status` | `--path DIR` | `--watch`, `--interval N` (default `5`), `--json` | Aggregates uploaded, uploading, untracked, excluded, error, and sync-blocker counts plus local disk vs. cloud-only size breakdowns per subfolder (skipping internal files inside Apple media bundles on iCloud Drive). |
+| `lint` | `--path DIR` | `--json` | Runs provider-aware scans for sync-blocking filenames and paths (illegal characters, trailing spaces or dots, path length limits, and stray `._*` AppleDouble files), separating active blockers from cross-platform compatibility notes. Exits `0` when clean and `1` when blockers are found. |
 | `fix` | `--action NAME` (`--path` for `retrigger-untracked` and `evict-uploaded`; `--provider` for `restart-provider`) | `--dry-run`, `--yes`, `--keep-staging`, `--json` | Previews a repair plan by default; executes and verifies post-conditions only with `--yes`. |
 
 | Exit Code | Meaning |
@@ -83,21 +83,29 @@ cloudvitals fix --action restart-provider --provider google-drive --yes
 
 ## `CloudVitals.app` Dock App, Optional Menu-Bar Icon, and Diagnostic Window
 
-`CloudVitals.app` runs as a normal macOS Dock app with a 3-tab diagnostic window and an
-optional menu-bar tray icon (toggle **Menu-Bar Icon** in the Diagnostics window toolbar, or
-pass `--window` on launch). When enabled, the menu-bar icon renders the monochrome cloud +
-ECG template icon with a live status dot (`green` healthy, `blue` syncing, `amber` warning,
+`CloudVitals.app` runs as a macOS app with a 4-tab diagnostic window and an optional
+menu-bar tray icon (toggle **Menu-Bar Icon** in the **Settings** tab or the tray popover's
+**Settings** group, or pass `--window` on launch). When the menu-bar icon is enabled,
+closing the Diagnostics window hides the Dock icon until you reopen the window. The
+menu-bar icon renders the monochrome cloud + ECG template icon with a live status dot
+(`green` healthy, `blue` syncing, `amber` warning,
 `red` error), and clicking it opens a concise popover built on `menubar_kit/swift`
-with overall health, active problems, Start-at-login toggle, and a button to open the 3-tab
-diagnostic window:
+with overall health, active problems, a **Settings** disclosure group (**Start at Login**
+and **Menu-Bar Icon** toggles), and a button to open the 4-tab diagnostic window:
 
 1. **Health**: live findings (including CPU watchdog alerts, disabled extension detection,
-   recent `com.apple.FileProvider` unified log errors, and provider log diagnostics),
+   recent `com.apple.FileProvider` unified log errors, Google Drive `canceled_uploads`
+   leftovers with reversible **Move to Trash...**, and provider log diagnostics),
    `fseventsd` vs. `fileproviderd` uptime comparison, and transfer progress.
-2. **Folder Monitor**: per-subfolder upload breakdown, local disk vs. cloud-only footprint,
-   sync-blocking filename alerts, and sample untracked or error paths.
-3. **Guided Repair**: dry-run preview sheet requiring explicit confirmation before running
-   any repair action, including **Evict Uploaded Files** for verified-uploaded files.
+2. **Folder Monitor**: live scan progress with cooperative **Cancel Scan**, per-subfolder
+   upload breakdown with drill-down, local disk vs. cloud-only footprint, largest local
+   files, provider-aware sync-blocking filename alerts, and sample untracked or error paths.
+3. **Guided Repair**: dry-run preview sheet requiring explicit confirmation with live
+   execution progress before and during any repair action, including **Evict Uploaded
+   Files** for verified-uploaded files.
+4. **Settings**: **Start at Login** (`enable`/`disable` LaunchAgent override or
+   `SMAppService`), **Menu-Bar Icon** visibility, background refresh interval, log lookback
+   window and limit, and Folder Monitor display limits.
 
 ## Installer CLI (`cloudvitals.py`)
 
@@ -134,7 +142,7 @@ python3 cloudvitals.py --mode uninstall
 
 | Option | Modes | Default | Meaning |
 | --- | --- | --- | --- |
-| `--mode` | All (required) | (required) | `version`, `bundle`, `install`, `uninstall`, or `status`. |
+| `--mode` | All (required) | (required) | `version`, `bundle`, `install`, `uninstall`, `status`, `enable`, or `disable`. |
 | `--format` | `status` | `table` | Output format: `table` or `json`. |
 | `--bundle-out` | `bundle` (required) | (unset) | Output directory for the assembled `CloudVitals.app` bundle. |
 | `--sign` / `--no-sign` | `bundle` | signed | Sign and verify the bundle (`--no-sign` skips signing). |
@@ -149,7 +157,7 @@ python3 cloudvitals.py --mode uninstall
 
 | Exit Code | Meaning |
 | --- | --- |
-| `0` | Done, or (`status`) healthy / intentionally switched off. |
+| `0` | Done, (`enable`/`disable`) switched, or (`status`) healthy / intentionally switched off. |
 | `1` | Build, signing, notarization, launchd, or filesystem failure, or (`status`) needs attention. |
-| `2` | Usage error, refusal (for example, linked worktree or relative `--python`), or (`status`) cannot judge (including not installed). |
+| `2` | Usage error, refusal (for example, linked worktree or relative `--python`), (`enable`/`disable`) could not switch, or (`status`) cannot judge (including not installed). |
 | `75` | (`status`) `launchctl` or `codesign` timed out while judging health. |

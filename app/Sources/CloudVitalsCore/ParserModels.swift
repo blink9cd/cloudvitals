@@ -88,7 +88,7 @@ public struct SnapshotCheckResult: Sendable, Equatable, Codable {
 public struct StuckRetryItem: Sendable, Equatable, Codable {
   /// Item identifier or path fragment.
   public let identifier: String
-  /// Reported failure or exclusion reason (for example, `excludedFromSync`).
+  /// Reported failure reason (for example, `itemNotFound` or `retryDeferred`).
   public let reason: String
   /// Scheduled next retry value (for example, `never`).
   public let nextRetry: String

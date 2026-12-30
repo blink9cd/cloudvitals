@@ -1,23 +1,25 @@
 // CloudVitals macOS menu-bar tray and single on-demand diagnostics window entry point.
 import AppKit
+import MenubarKitCore
 import SwiftUI
 
 /// App delegate owning the shared view model, background polling, and single diagnostics window.
 @MainActor
-private final class CloudVitalsAppDelegate: NSObject, NSApplicationDelegate {
+private final class CloudVitalsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let viewModel = CloudVitalsViewModel()
   private var standaloneDiagnosticsWindow: NSWindow?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    if Bundle.main.bundleURL.pathExtension != "app" {
-      NSApp.setActivationPolicy(.regular)
-    }
     viewModel.onRequestDiagnosticsWindow = { [weak self] in
       self?.openDiagnosticsWindow()
     }
     viewModel.startBackgroundPolling()
-    if !viewModel.showMenuBarIcon {
+    // Keep launchd login startup quiet in the menu bar without an idle Dock icon,
+    // and open the Diagnostics window with a Dock icon on interactive launches.
+    if !LaunchContext.isLaunchAgent() || !viewModel.showMenuBarIcon {
       openDiagnosticsWindow()
+    } else {
+      NSApp.setActivationPolicy(.accessory)
     }
   }
 
@@ -29,7 +31,20 @@ private final class CloudVitalsAppDelegate: NSObject, NSApplicationDelegate {
     return true
   }
 
+  func windowWillClose(_ notification: Notification) {
+    guard viewModel.showMenuBarIcon else { return }
+    // Defer activation policy demotion until AppKit finishes ordering out the window,
+    // otherwise macOS can leave a stale Dock tile behind.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.viewModel.showMenuBarIcon else { return }
+      if self.standaloneDiagnosticsWindow?.isVisible != true {
+        NSApp.setActivationPolicy(.accessory)
+      }
+    }
+  }
+
   private func openDiagnosticsWindow() {
+    NSApp.setActivationPolicy(.regular)
     if let existing = standaloneDiagnosticsWindow {
       if existing.isMiniaturized {
         existing.deminiaturize(nil)
@@ -45,6 +60,7 @@ private final class CloudVitalsAppDelegate: NSObject, NSApplicationDelegate {
     window.minSize = NSSize(width: 780, height: 560)
     window.center()
     window.isReleasedWhenClosed = false
+    window.delegate = self
     window.makeKeyAndOrderFront(nil)
     standaloneDiagnosticsWindow = window
     NSApp.activate(ignoringOtherApps: true)

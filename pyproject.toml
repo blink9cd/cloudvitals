@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloudvitals"
-version = "0.3.0"
+version = "0.4.1"
 description = "macOS FileProvider diagnostics CLI and native SwiftUI menu-bar monitor."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -19,7 +19,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-# Test-only tools, never imported at run time.
+# Test-only tools, never imported at run time; ruff is installed separately if you lint.
 test = ["hypothesis==6.165.10", "mypy==2.3.1"]
 
 [tool.setuptools]

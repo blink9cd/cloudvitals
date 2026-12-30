@@ -97,7 +97,18 @@ def check_settings(settings_file: Path) -> Checked:
     else:
         rows.append(("python", "present"))
     script = document.get("script")
-    if not isinstance(script, str) or "\x00" in script or not Path(script).is_file():
+    if (
+        not isinstance(script, str)
+        or "\x00" in script
+        or not Path(script).is_absolute()
+    ):
+        rows.append(("script", "invalid"))
+        reasons.append(
+            _attention(
+                "the settings name no absolute cloudvitals.py path; re-run --mode install"
+            )
+        )
+    elif not Path(script).is_file():
         rows.append(("script", "missing"))
         reasons.append(
             _attention(

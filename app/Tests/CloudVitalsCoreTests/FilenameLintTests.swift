@@ -22,6 +22,7 @@ private func lintEntry(_ path: String, isDir: Bool = false) -> FileSyncMetadata 
   let entries = [
     lintEntry("clean/document.pdf"),
     lintEntry("bad/report:2026?.txt"),
+    lintEntry("bad/single?.txt"),
     lintEntry("trailing /file.txt"),
     lintEntry("folder/dotname.", isDir: true),
     lintEntry(longPath),
@@ -30,11 +31,16 @@ private func lintEntry(_ path: String, isDir: Bool = false) -> FileSyncMetadata 
   ]
 
   let blockers = FilenameLint.scan(entries: entries)
-  #expect(blockers.count == 6)
+  #expect(blockers.count == 7)
 
   let illegal = blockers.first { $0.relativePath == "bad/report:2026?.txt" }
   #expect(illegal?.kind == .illegalCharacter)
   #expect(illegal?.id == "illegalCharacter:bad/report:2026?.txt")
+  #expect(illegal?.detail == "Contains illegal characters: : ?.")
+
+  let singleIllegal = blockers.first { $0.relativePath == "bad/single?.txt" }
+  #expect(singleIllegal?.kind == .illegalCharacter)
+  #expect(singleIllegal?.detail == "Contains illegal character: ?.")
 
   let trailingSpace = blockers.first { $0.relativePath == "trailing " }
   #expect(trailingSpace?.kind == .trailingWhitespaceOrDot)
@@ -132,18 +138,34 @@ private func lintEntry(_ path: String, isDir: Bool = false) -> FileSyncMetadata 
   #expect(clean.contains("No sync-blocking filenames found"))
 
   let blocker = SyncBlocker(
-    relativePath: "bad/name?.txt",
+    relativePath: "bad/name:.txt",
     kind: .illegalCharacter,
-    detail: "Contains illegal character(s): ?"
+    detail: "Contains illegal character: :."
   )
-  let blockers = [blocker]
+  let compatNote = SyncBlocker(
+    relativePath: "music/who?.mp3",
+    kind: .illegalCharacter,
+    detail: "Contains Windows-incompatible character: ?.",
+    isCrossPlatformOnly: true
+  )
+  let blockers = [blocker, compatNote]
   let text = CLIFormatter.renderSyncBlockers(blockers, rootPath: "/Volumes/Test/Drive", json: false)
   #expect(text.contains("Sync Blockers in /Volumes/Test/Drive (1):"))
-  #expect(text.contains("[illegalCharacter] bad/name?.txt"))
+  #expect(text.contains("[illegalCharacter] bad/name:.txt"))
+  #expect(text.contains("Cross-Platform Compatibility Notes in /Volumes/Test/Drive (1):"))
+  #expect(text.contains("[illegalCharacter] music/who?.mp3"))
+
+  let compatOnlyText = CLIFormatter.renderSyncBlockers(
+    [compatNote],
+    rootPath: "/Volumes/Test/Drive",
+    json: false
+  )
+  #expect(compatOnlyText.contains("No active sync blockers found under /Volumes/Test/Drive."))
+  #expect(compatOnlyText.contains("Cross-Platform Compatibility Notes in /Volumes/Test/Drive (1):"))
 
   let json = CLIFormatter.renderSyncBlockers(blockers, rootPath: "/Volumes/Test/Drive", json: true)
   #expect(json.contains("\"illegalCharacter\""))
-  #expect(json.contains("\"bad\\/name?.txt\"") || json.contains("\"bad/name?.txt\""))
+  #expect(json.contains("\"bad\\/name:.txt\"") || json.contains("\"bad/name:.txt\""))
 
   let mainHelp = CLIRouter.helpText(programName: "cv")
   #expect(mainHelp.contains("lint"))
@@ -151,4 +173,49 @@ private func lintEntry(_ path: String, isDir: Bool = false) -> FileSyncMetadata 
   #expect(lintHelp.contains("cv lint --path <dir> [--json]"))
   let fixHelp = CLIRouter.helpText(programName: "cv", topic: "fix")
   #expect(fixHelp.contains("evict-uploaded"))
+}
+
+@Test func cliFormatterFolderStatusSeparatesBlockersFromCompatibilityNotes() {
+  let blocker = SyncBlocker(
+    relativePath: "bad/name:.txt",
+    kind: .illegalCharacter,
+    detail: "Contains illegal character: :."
+  )
+  let compatNote = SyncBlocker(
+    relativePath: "music/who?.mp3",
+    kind: .illegalCharacter,
+    detail: "Contains Windows-incompatible character: ?.",
+    isCrossPlatformOnly: true
+  )
+  let statusReport = FolderSyncReport(
+    rootPath: "/Volumes/Test/Drive",
+    totalFiles: 2,
+    uploadedCount: 2,
+    uploadingCount: 0,
+    untrackedCount: 0,
+    excludedCount: 0,
+    errorCount: 0,
+    totalBytes: 200,
+    untrackedBytes: 0,
+    subfolders: [],
+    sampleUntrackedPaths: [],
+    sampleErrorPaths: [],
+    syncBlockers: [blocker, compatNote]
+  )
+  let statusText = CLIFormatter.renderFolderStatus(statusReport, json: false)
+  #expect(statusText.contains("Sync Blockers (1):"))
+  #expect(statusText.contains("Cross-Platform Compatibility Notes (1):"))
+}
+
+@Test func textFormattingPluralizesAndStripsTrailingPeriods() {
+  #expect(pluralize(0, "issue") == "0 issues")
+  #expect(pluralize(1, "issue") == "1 issue")
+  #expect(pluralize(2, "issue") == "2 issues")
+  #expect(pluralize(1, "entry", "entries") == "1 entry")
+  #expect(pluralize(3, "entry", "entries") == "3 entries")
+
+  #expect(stripTrailingPeriod("All probes healthy.") == "All probes healthy")
+  #expect(stripTrailingPeriod("  All probes healthy. \n") == "All probes healthy")
+  #expect(stripTrailingPeriod("Already clean") == "Already clean")
+  #expect(stripTrailingPeriod("Running diagnostic probe...") == "Running diagnostic probe...")
 }

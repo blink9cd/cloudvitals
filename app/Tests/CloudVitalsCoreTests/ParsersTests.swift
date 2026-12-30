@@ -47,17 +47,16 @@ import Testing
   #expect(emptyResult.succeeded == false)
   #expect(emptyResult.diskToFSSnapshotTotalCount == 0)
 
-  let malformed = """
-    disk <-> FSSnapshot failed on bad/count files
-    disk <-> FSSnapshot failed on
-    FSSnapshot <-> FPSnapshot failed on 5/NaN files
-    disk <-> FSSnapshot succeeded on nope files
-    disk <-> FSSnapshot succeeded on
-    is_on_disk_but_not_in_FS_Snapshot
-    is_on_disk_but_not_in_FS_Snapshot on ''
-    is_on_disk_but_not_in_FS_Snapshot:
-    : is_untracked_but_should_be
-    """
+  let malformed =
+    "disk <-> FSSnapshot failed on bad/count files\n"
+    + "disk <-> FSSnapshot failed on \n"
+    + "FSSnapshot <-> FPSnapshot failed on 5/NaN files\n"
+    + "disk <-> FSSnapshot succeeded on nope files\n"
+    + "disk <-> FSSnapshot succeeded on \n"
+    + "is_on_disk_but_not_in_FS_Snapshot\n"
+    + "is_on_disk_but_not_in_FS_Snapshot on ''\n"
+    + "is_on_disk_but_not_in_FS_Snapshot:\n"
+    + ": is_untracked_but_should_be\n"
   let malformedResult = FileProviderParsers.parseCheckOutput(malformed)
   #expect(malformedResult.succeeded == false)
   #expect(malformedResult.onDiskNotInFSSnapshotPaths.isEmpty)
@@ -106,8 +105,6 @@ import Testing
   #expect(
     summary.stuckRetries == [
       StuckRetryItem(
-        identifier: "item-200", reason: "excludedFromSync", nextRetry: "never", domainID: driveID),
-      StuckRetryItem(
         identifier: "item-201", reason: "itemNotFound", nextRetry: "never", domainID: driveID),
       StuckRetryItem(
         identifier: "item-202", reason: "retryDeferred", nextRetry: "never", domainID: driveID),
@@ -125,7 +122,7 @@ import Testing
     ========
     ==== com.example.solo ====
       fs→fp: sync job
-      bare-item excludedFromSync
+      bare-item itemNotFound
       Completed: bad of data
       extension: alive (notapid)
       extension: alive (unclosed
@@ -141,7 +138,7 @@ import Testing
   )
   let expectedStuck = StuckRetryItem(
     identifier: "bare-item",
-    reason: "excludedFromSync",
+    reason: "itemNotFound",
     nextRetry: "unknown",
     domainID: "com.example.solo"
   )
@@ -170,12 +167,6 @@ import Testing
         identifier: "item-expired-never",
         reason: "itemNotFound",
         nextRetry: "never",
-        domainID: "com.example.drive.fpext"
-      ),
-      StuckRetryItem(
-        identifier: "item-expired-excluded",
-        reason: "excludedFromSync",
-        nextRetry: "unknown",
         domainID: "com.example.drive.fpext"
       ),
     ]
@@ -219,6 +210,25 @@ import Testing
   #expect(summary.domains[1].displayName == "Example Sync")
   #expect(summary.domains[1].mountPath == "/Volumes/Test/CloudStorage/ExampleSync")
   #expect(summary.domains[1].extensionPID == 51_200)
+}
+
+@Test func parseDumpSummaryAccumulatesMultipleCompletedLines() {
+  let sample = """
+    Completed: 100 of 300
+    Completed: 50 of 200
+    ==== com.example.drive.fpext (Example Drive) ====
+      NSProgress Completed: 1000 of 4000
+      NSProgress Completed: 250 of 1000
+    """
+  let summary = FileProviderParsers.parseDumpSummary(sample)
+  #expect(
+    summary.domainTransferProgress["com.example.drive.fpext"]
+      == TransferProgress(completedBytes: 1_250, totalBytes: 5_000, activeJobCount: 0)
+  )
+  #expect(
+    summary.transferProgress
+      == TransferProgress(completedBytes: 1_400, totalBytes: 5_500, activeJobCount: 0)
+  )
 }
 
 @Test func parseEvaluateOutputValidAndInvalid() {

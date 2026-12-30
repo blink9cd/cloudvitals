@@ -19,7 +19,8 @@ offers verified, read-only-by-default repairs when something gets stuck.
 
 - **macOS 14 (Sonoma) or later**
 - **Swift 6.0 toolchain** (Xcode 16+ or Swift 6.0 command-line tools)
-- **Python 3.12 or later** (only for the installer and bundler `cloudvitals.py`)
+- **Python 3.12 or later** (for `cloudvitals.py`: `--mode install`, `--mode bundle`,
+  `--mode status`, `--mode uninstall`, and runtime `--mode enable`/`--mode disable`)
 - **Inkscape** (only for `--mode install` or `--mode bundle`, to render `icon/app-icon.svg` and
   `icon/app-icon-small.svg` into `AppIcon.icns`; override location via `INKSCAPE` if needed)
 - **Code-signing config** (only for signed `--mode install` or signed `--mode bundle`): create
@@ -43,51 +44,63 @@ Every CLI argument is a named option (positional arguments are rejected with exi
 - `cloudvitals doctor`: runs read-only health probes, including `fseventsd` vs.
   `fileproviderd` uptime desync checks, snapshot drift, stuck retries, a CPU watchdog for
   runaway sync daemons, disabled FileProvider extension detection, recent
-  `com.apple.FileProvider` unified log errors, and provider log inspection.
+  `com.apple.FileProvider` unified log errors, Google Drive `DriveFS/canceled_uploads`
+  leftovers, and provider log inspection.
 - `cloudvitals status --path <DIR>`: aggregates uploaded, uploading, untracked, excluded,
   error, and sync-blocker file counts alongside a local disk vs. cloud-only size breakdown
   per subfolder, with optional continuous polling (`--watch --interval N`).
-- `cloudvitals lint --path <DIR>`: scans a directory for sync-blocking filenames and paths
-  (illegal characters, trailing spaces or dots, overly long paths or components, and stray
-  AppleDouble `._*` files), exiting `0` when clean and `1` when blockers are found.
+- `cloudvitals lint --path <DIR>`: runs provider-aware scans for sync-blocking filenames
+  and paths (illegal characters, trailing spaces or dots, overly long paths or components,
+  and stray AppleDouble `._*` files), separating active blockers from cross-platform
+  compatibility notes and skipping internal files inside Apple media bundles on iCloud
+  Drive; exits `0` when clean and `1` when blockers are found.
 - `cloudvitals fix --action <NAME>`: previews a repair plan by default (dry run), and only
   executes and verifies post-conditions when `--yes` is explicitly passed. Supported actions
   include `bounce-fileprovider`, `retrigger-untracked`, `evict-uploaded` (free up local SSD
   space for verified-uploaded files), and `restart-provider`.
 
-### Dock App, Optional Menu-Bar Icon, and 3-Tab Diagnostic Window (`CloudVitals.app`)
+### Dock App, Optional Menu-Bar Icon, and 4-Tab Diagnostic Window (`CloudVitals.app`)
 
-`CloudVitals.app` runs as a normal macOS Dock app with a 3-tab diagnostic window and an
-optional monochrome cloud and ECG template icon in the menu bar with a live status dot
-(`green` healthy, `blue` syncing, `amber` warning, `red` error). Toggle **Menu-Bar Icon**
-in the Diagnostics window toolbar to show or hide the tray icon (or pass `--window` on
-launch to open straight to the window). When enabled, clicking the tray icon opens a
-concise popover showing overall health, active problems, a Start-at-login toggle, and a
-button to open the 3-tab diagnostic window:
+`CloudVitals.app` runs as a macOS app with a 4-tab diagnostic window and an optional
+monochrome cloud and ECG template icon in the menu bar with a live status dot (`green`
+healthy, `blue` syncing, `amber` warning, `red` error). When the menu-bar icon is enabled,
+closing the Diagnostics window hides the Dock icon until you reopen the window. Toggle
+**Menu-Bar Icon** in the **Settings** tab or the tray popover's **Settings** group (or
+pass `--window` on launch to open straight to the window). Clicking the tray icon opens a
+concise popover showing overall health, active problems, a **Settings** disclosure group
+(**Start at Login** and **Menu-Bar Icon** toggles), and a button to open the 4-tab
+diagnostic window:
 
 1. **Health**: live diagnostic findings (including CPU watchdog alerts, disabled extension
-   detection, and recent `com.apple.FileProvider` unified log errors), `fseventsd` vs.
+   detection, recent `com.apple.FileProvider` unified log errors, and Google Drive
+   `canceled_uploads` leftovers with reversible **Move to Trash...**), `fseventsd` vs.
    `fileproviderd` uptime comparison, and active transfer progress.
-2. **Folder Monitor**: per-subfolder upload state, local disk vs. cloud-only footprint,
-   sync-blocking filename alerts, and sample untracked or error file paths.
-3. **Guided Repair**: dry-run plan preview requiring explicit user confirmation before
-   running any repair action, including **Evict Uploaded Files** to reclaim local SSD space
-   for verified-uploaded files.
+2. **Folder Monitor**: live scan progress with cooperative **Cancel Scan**, per-subfolder
+   upload state with drill-down, local disk vs. cloud-only footprint, largest local files,
+   provider-aware sync-blocking filename alerts, and sample untracked or error file paths.
+3. **Guided Repair**: dry-run plan preview requiring explicit user confirmation with live
+   execution progress before and during any repair action, including **Evict Uploaded
+   Files** to reclaim local SSD space for verified-uploaded files.
+4. **Settings**: **Start at Login** (`enable`/`disable` LaunchAgent override or
+   `SMAppService`), **Menu-Bar Icon** visibility, background refresh interval, log lookback
+   window and limit, and Folder Monitor display limits.
 
 ## Provider Coverage
 
 CloudVitals works with any standard Apple FileProvider domain under
 `~/Library/CloudStorage` and ships dedicated adapters for:
 
-- **Google Drive for desktop**: DriveFS log inspection, stuck upload/retry detection, and
-  extension health checks.
+- **Google Drive for desktop**: DriveFS log inspection, `canceled_uploads` leftover
+  detection with reversible Trash cleanup, stuck upload/retry detection, and extension
+  health checks.
 - **Microsoft OneDrive**: FileProvider domain diagnostics, extension status, CPU watchdog
   matching, and clean provider restarts (`restart-provider`).
 - **Dropbox**: FileProvider domain diagnostics, extension status, CPU watchdog matching,
   and clean provider restarts (`restart-provider`).
 - **Apple FileProvider (generic and iCloud Drive)**: `fileproviderctl` diagnostics,
   `fseventsd`/`fileproviderd` uptime checks, disabled extension detection, CPU watchdog,
-  and `URLResourceKey` cloud/materialization status.
+  Apple media bundle exclusions on iCloud Drive, and `URLResourceKey` cloud/materialization
+  status.
 
 ## Safety Guarantees
 
@@ -117,6 +130,10 @@ python3 cloudvitals.py --mode install --cli-bin-dir "$HOME/.local/bin"
 
 # Verify LaunchAgent, app signature, settings, and CLI installation
 python3 cloudvitals.py --mode status
+
+# Enable or disable the LaunchAgent login override without uninstalling
+python3 cloudvitals.py --mode disable
+python3 cloudvitals.py --mode enable
 
 # Uninstall the LaunchAgent and remove the installed CLI binary
 python3 cloudvitals.py --mode uninstall
@@ -169,6 +186,27 @@ cloudvitals lint --path "$HOME/Library/CloudStorage/ExampleDrive/Projects"
 cloudvitals fix --action bounce-fileprovider
 cloudvitals fix --action evict-uploaded --path "$HOME/Library/CloudStorage/ExampleDrive/Projects"
 ```
+
+## Testing
+
+Run the Swift unit and live test suites on macOS:
+
+```bash
+swift test --package-path app
+```
+
+Run the Python installer/bundler tests and static type checks:
+
+```bash
+pip install ".[test]"
+python3 -m unittest test_cloudvitals
+mypy cloudvitals.py src tests test_cloudvitals.py
+```
+
+## License
+
+CloudVitals is licensed under the GNU Affero General Public License v3.0 or later
+(`AGPL-3.0-or-later`).
 
 For full CLI flags, exit codes, and bundler details, see
 [cloudvitals.md](cloudvitals.md).

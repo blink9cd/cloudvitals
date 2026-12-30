@@ -122,7 +122,8 @@ private enum CloudVitalsCLI {
     let expandedPath = service.resolvedPath(for: path)
     let blockers = try service.lintFolder(path: path)
     print(CLIFormatter.renderSyncBlockers(blockers, rootPath: expandedPath, json: json))
-    return blockers.isEmpty ? exitSuccess : exitFailure
+    let hasActiveBlockers = blockers.contains { !$0.isCrossPlatformOnly }
+    return hasActiveBlockers ? exitFailure : exitSuccess
   }
 
   private static func runFix(

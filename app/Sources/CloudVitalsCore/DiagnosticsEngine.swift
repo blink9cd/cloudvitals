@@ -2,8 +2,8 @@ import Foundation
 
 /// Pure diagnostic rules engine evaluating FileProvider, FSEvents, and provider health.
 public enum DiagnosticsEngine {
-  private static let highCPUWarningThreshold = 80.0
-  private static let highCPUErrorThreshold = 150.0
+  static let highCPUWarningThreshold = 80.0
+  static let highCPUErrorThreshold = 150.0
   private static let fsEventsToleranceSeconds = 2
 
   /// Evaluates collected snapshots and returns a severity-sorted `DiagnosticReport`.
@@ -18,7 +18,9 @@ public enum DiagnosticsEngine {
     recentFileProviderErrors: [String] = [],
     currentUID: UInt32? = nil,
     degradedProbes: [String] = [],
-    extraFindings: [DiagnosticFinding] = []
+    extraFindings: [DiagnosticFinding] = [],
+    canceledUploads: CanceledUploadsSummary? = nil,
+    installedProviders: [InstalledProviderStatus] = []
   ) -> DiagnosticReport {
     var findings: [DiagnosticFinding] = extraFindings
     let primaryDomainID = domains.first?.id
@@ -27,15 +29,22 @@ public enum DiagnosticsEngine {
       findings.append(staleFinding)
     }
 
-    findings.append(contentsOf: highCPUFindings(from: processes, currentUID: currentUID))
+    findings.append(
+      contentsOf: highCPUFindings(from: processes, domains: domains, currentUID: currentUID)
+    )
     findings.append(contentsOf: disabledExtensionFindings(from: extensions))
     findings.append(contentsOf: offlineProviderFindings(from: domains))
 
-    let driftDomainID = matchingDomainID(forPath: targetPath, in: domains) ?? primaryDomainID
+    let driftDomain = matchingDomain(forPath: targetPath, in: domains) ?? domains.first
+    let driftDomainID = driftDomain?.id
+    let isSyncActive = isDomainSyncActive(
+      domain: driftDomain,
+      dumpSummary: dumpSummary,
+      driveState: driveState
+    )
     if let driftFinding = snapshotDriftFinding(
-      snapshotCheck: snapshotCheck,
-      domainID: driftDomainID,
-      targetPath: targetPath
+      snapshotCheck: snapshotCheck, domainID: driftDomainID,
+      targetPath: targetPath, isSyncActive: isSyncActive
     ) {
       findings.append(driftFinding)
     }
@@ -43,37 +52,27 @@ public enum DiagnosticsEngine {
     findings.append(
       contentsOf: stuckRetryFindings(dumpSummary: dumpSummary, fallbackDomainID: primaryDomainID)
     )
-
+    if let canceledFinding = canceledUploadsFinding(from: canceledUploads, domains: domains) {
+      findings.append(canceledFinding)
+    }
     if let syncFinding = activeSyncFinding(dumpSummary: dumpSummary, driveState: driveState) {
       findings.append(syncFinding)
     }
-
     if !findings.contains(where: { $0.severity != .ok }) {
-      findings.append(
-        DiagnosticFinding(
-          id: "healthy",
-          code: .healthy,
-          severity: .ok,
-          title: "All cloud diagnostics healthy",
-          detail: "No FSEvents desync, snapshot drift, or stuck retry issues detected."
-        )
-      )
+      findings.append(healthyFallbackFinding())
     }
-
-    let sortedFindings = findings.sorted { $0.severity.rank < $1.severity.rank }
-    let overallSeverity = sortedFindings.reduce(Severity.ok) { current, finding in
-      finding.severity.rank < current.rank ? finding.severity : current
-    }
-
+    let ranked = rankedFindings(findings)
     return DiagnosticReport(
-      overallSeverity: overallSeverity,
+      overallSeverity: ranked.severity,
       domains: domains,
-      findings: sortedFindings,
+      findings: ranked.findings,
       transferProgress: dumpSummary?.transferProgress,
       domainTransferProgress: dumpSummary?.domainTransferProgress ?? [:],
       driveState: driveState,
       recentFileProviderErrors: recentFileProviderErrors,
-      degradedProbes: degradedProbes
+      degradedProbes: degradedProbes,
+      canceledUploads: canceledUploads,
+      installedProviders: installedProviders
     )
   }
 
@@ -84,7 +83,27 @@ public enum DiagnosticsEngine {
 }
 
 extension DiagnosticsEngine {
-  private static func matchesUserUID(_ process: ProcessSnapshot, currentUID: UInt32?) -> Bool {
+  private static func rankedFindings(
+    _ findings: [DiagnosticFinding]
+  ) -> (findings: [DiagnosticFinding], severity: Severity) {
+    let sorted = findings.sorted { $0.severity.rank < $1.severity.rank }
+    let severity = sorted.reduce(Severity.ok) { current, finding in
+      finding.severity.rank < current.rank ? finding.severity : current
+    }
+    return (sorted, severity)
+  }
+
+  private static func healthyFallbackFinding() -> DiagnosticFinding {
+    DiagnosticFinding(
+      id: "healthy",
+      code: .healthy,
+      severity: .ok,
+      title: "All cloud diagnostics healthy",
+      detail: "No FSEvents desync, snapshot drift, or stuck retry issues detected."
+    )
+  }
+
+  static func matchesUserUID(_ process: ProcessSnapshot, currentUID: UInt32?) -> Bool {
     guard let currentUID, let processUID = process.uid else { return true }
     return processUID == currentUID
   }
@@ -130,10 +149,10 @@ extension DiagnosticsEngine {
     )
   }
 
-  private static func matchingDomainID(
+  private static func matchingDomain(
     forPath targetPath: String?,
     in domains: [DomainInfo]
-  ) -> String? {
+  ) -> DomainInfo? {
     guard let targetPath, !targetPath.isEmpty else { return nil }
     let normalizedTarget = URL(fileURLWithPath: targetPath).standardizedFileURL.path
     return domains.first { domain in
@@ -141,7 +160,7 @@ extension DiagnosticsEngine {
       let normalizedMount = URL(fileURLWithPath: domain.mountPath).standardizedFileURL.path
       return normalizedTarget == normalizedMount
         || normalizedTarget.hasPrefix(normalizedMount + "/")
-    }?.id
+    }
   }
 
   private static func offlineProviderFindings(from domains: [DomainInfo]) -> [DiagnosticFinding] {
@@ -160,16 +179,61 @@ extension DiagnosticsEngine {
     }
   }
 
+  private static func isDomainSyncActive(
+    domain: DomainInfo?,
+    dumpSummary: DumpSummary?,
+    driveState: DriveEngineState?
+  ) -> Bool {
+    // Fall back to aggregate FileProvider progress when no domain matched or per-domain progress
+    // is absent, while requiring a matched Google Drive domain for DriveFS's operation queue.
+    let fileProviderActive: Bool
+    if let domainID = domain?.id,
+      let summary = dumpSummary,
+      !summary.domainTransferProgress.isEmpty
+    {
+      fileProviderActive = (summary.domainTransferProgress[domainID]?.activeJobCount ?? 0) > 0
+    } else {
+      fileProviderActive = (dumpSummary?.transferProgress?.activeJobCount ?? 0) > 0
+    }
+    let driveActive =
+      (driveState?.operationQueueSize ?? 0) > 0
+      && isGoogleDriveDomain(domain)
+    return fileProviderActive || driveActive
+  }
+
+  private static func isGoogleDriveDomain(_ domain: DomainInfo?) -> Bool {
+    guard let domain else { return false }
+    let combined = [domain.id, domain.displayName, domain.mountPath]
+      .joined(separator: " ")
+      .lowercased()
+    return combined.contains("drivefs") || combined.contains("google")
+  }
+
   private static func snapshotDriftFinding(
     snapshotCheck: SnapshotCheckResult?,
     domainID: String?,
-    targetPath: String?
+    targetPath: String?,
+    isSyncActive: Bool
   ) -> DiagnosticFinding? {
     guard let check = snapshotCheck else { return nil }
     let hasUntrackedPaths =
       !check.onDiskNotInFSSnapshotPaths.isEmpty || !check.untrackedShouldBePaths.isEmpty
     guard hasUntrackedPaths || check.fsToFPSnapshotFailedCount > 0 else {
       return nil
+    }
+    if hasUntrackedPaths && check.fsToFPSnapshotFailedCount == 0 && isSyncActive {
+      let detail =
+        "\(check.diskToFSSnapshotFailedCount)/\(check.diskToFSSnapshotTotalCount) "
+        + "disk<->FSSnapshot items differ while sync is active; normal during a large copy "
+        + "or upload, re-check once transfers finish."
+      return DiagnosticFinding(
+        id: "snapshot-drift",
+        code: .snapshotDrift,
+        severity: .warning,
+        title: "In-flight snapshot sync",
+        detail: detail,
+        domainID: domainID
+      )
     }
     let severity: Severity = hasUntrackedPaths ? .error : .warning
     let pathArg = targetPath.map(posixShellQuote) ?? "<folder>"
@@ -212,13 +276,15 @@ extension DiagnosticsEngine {
         .joined(separator: ", ")
       let suffix = group.domainID.map { "-\($0)" } ?? ""
       let findingID = grouped.count == 1 ? "stuck-retry" : "stuck-retry\(suffix)"
+      let detail = "\(pluralize(group.items.count, "wedged retry item")) detected: \(preview)."
       return DiagnosticFinding(
         id: findingID,
         code: .stuckRetry,
         severity: .warning,
         title: "Stuck FileProvider retry entries",
-        detail: "\(group.items.count) wedged retry item(s) detected: \(preview).",
-        domainID: group.domainID
+        detail: detail,
+        domainID: group.domainID,
+        recommendedAction: .bounceFileProvider
       )
     }
   }
@@ -231,8 +297,8 @@ extension DiagnosticsEngine {
     let queuedOperations = driveState?.operationQueueSize ?? 0
     guard activeJobs > 0 || queuedOperations > 0 else { return nil }
     let detail =
-      "Active synchronization in progress (\(activeJobs) FileProvider job(s), "
-      + "\(queuedOperations) provider queue operation(s))."
+      "Active synchronization in progress (\(pluralize(activeJobs, "FileProvider job")), "
+      + "\(pluralize(queuedOperations, "provider queue operation")))."
     return DiagnosticFinding(
       id: "provider-sync-active",
       code: .providerSyncActive,
@@ -240,75 +306,5 @@ extension DiagnosticsEngine {
       title: "Cloud synchronization is active",
       detail: detail
     )
-  }
-
-  private static func highCPUFindings(
-    from processes: [ProcessSnapshot],
-    currentUID: UInt32?
-  ) -> [DiagnosticFinding] {
-    var results: [DiagnosticFinding] = []
-    for process in processes {
-      guard matchesUserUID(process, currentUID: currentUID) else { continue }
-      guard process.cpuPercent >= highCPUWarningThreshold else { continue }
-      guard let lastComponent = process.command.split(separator: "/").last else { continue }
-      let processName = String(lastComponent)
-      let isDaemon = processName == "fileproviderd"
-      let isExtension = processName.contains("FileProvider")
-      guard isDaemon || isExtension else { continue }
-
-      let severity: Severity = process.cpuPercent >= highCPUErrorThreshold ? .error : .warning
-      let cpuText = String(format: "%.1f%%", process.cpuPercent)
-      let memText = String(format: "%.1f%%", process.memoryPercent)
-      let action: RepairAction = isDaemon ? .bounceFileProvider : .restartProvider
-      let cliCommand: String
-      if isDaemon {
-        cliCommand = "cloudvitals fix --action bounce-fileprovider --yes"
-      } else {
-        let providerID = inferredProviderID(forExtensionProcess: processName)
-        cliCommand = "cloudvitals fix --action restart-provider --provider \(providerID) --yes"
-      }
-
-      results.append(
-        DiagnosticFinding(
-          id: "high-cpu-\(processName.lowercased())-\(process.pid)",
-          code: .highCPU,
-          severity: severity,
-          title: "High CPU usage in \(processName) (\(cpuText))",
-          detail:
-            "\(processName) (PID \(process.pid)) is consuming \(cpuText) CPU and \(memText) memory.",
-          recommendedAction: action,
-          cliCommand: cliCommand
-        )
-      )
-    }
-    return results
-  }
-
-  private static func inferredProviderID(forExtensionProcess processName: String) -> String {
-    switch processName {
-    case "DFSFileProviderExtension": return "google-drive"
-    case "OneDriveFileProvider": return "onedrive"
-    case "DropboxFileProvider": return "dropbox"
-    default: return "<provider>"
-    }
-  }
-
-  private static func disabledExtensionFindings(
-    from extensions: [ExtensionStatus]
-  ) -> [DiagnosticFinding] {
-    extensions.compactMap { ext in
-      guard !ext.isEnabled && !ext.id.hasPrefix("com.apple.") else { return nil }
-      return DiagnosticFinding(
-        id: "disabled-extension-\(ext.id)",
-        code: .disabledExtension,
-        severity: .warning,
-        title: "Disabled FileProvider extension: \(ext.id)",
-        detail:
-          "Extension \(ext.id) is disabled. macOS updates can toggle extensions off under "
-          + "System Settings -> General -> Login Items & Extensions -> File Providers.",
-        domainID: ext.id,
-        cliCommand: "pluginkit -e use -i \(posixShellQuote(ext.id))"
-      )
-    }
   }
 }

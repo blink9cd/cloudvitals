@@ -2,8 +2,9 @@
 
 Importing this module does nothing; `install` does the work. Every library sits at one
 place, a folder of its own name directly under the project root,
-`<root>/<name>/<name>.py`. The search reads the caller's three nearest ancestors, which
-reach that root from the kit's `src/` and never go above it, and takes the nearest match.
+`<root>/<name>/<name>.py`. The search reads at most the caller's three nearest ancestors
+(enough to reach the project root from `menubar_kit/src/`, while a root-level caller such
+as `cloudvitals.py` matches at its first ancestor) and takes the nearest match.
 
 The caller names the libraries and passes its own file as `start`, so the bound counts
 from the caller's place and an error names the caller.
@@ -23,8 +24,9 @@ from typing import Final
 #: Where, inside an ancestor, a library's folder sits: directly in it, as this project
 #: keeps every library at its root.
 CONTAINERS: Final = ("",)
-#: How many of the caller's ancestors the search reads by default: from the kit's
-#: `src/`, that folder, the kit's own, and the project root, never a folder above it.
+#: How many of the caller's ancestors the search reads by default: three reaches the
+#: project root from `menubar_kit/src/`, and a root-level caller (`cloudvitals.py`)
+#: matches at its first ancestor.
 ANCESTORS_SEARCHED: Final = 3
 
 

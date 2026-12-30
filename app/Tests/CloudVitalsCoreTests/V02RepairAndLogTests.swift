@@ -133,7 +133,7 @@ private func evictEntry(
   let result = engine.execute(plan: plan, dryRun: false)
   #expect(result.status == .succeeded)
   #expect(fileSystem.evictedPaths == ["\(target)/a.bin", "\(target)/sub/b.bin"])
-  #expect(result.verificationMessage.contains("Evicted 2 uploaded file(s)"))
+  #expect(result.verificationMessage.contains("Evicted 2 uploaded files"))
 }
 
 @Test func evictUploadedRefusesUnuploadedTamperedOrErroringItems() {

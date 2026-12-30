@@ -267,7 +267,7 @@ private func makeRepairMeta(
   let unverifiedOutcome = engine.execute(plan: singlePlan, dryRun: false)
   #expect(unverifiedOutcome.status == .succeeded)
   #expect(unverifiedOutcome.verificationMessage.contains("verified 0 B reclaimed"))
-  #expect(unverifiedOutcome.verificationMessage.contains("1 file(s) could not be re-verified"))
+  #expect(unverifiedOutcome.verificationMessage.contains("1 file could not be re-verified"))
 }
 
 @Test func evictReportsPartialCountsOnMidBatchFailure() {
@@ -290,14 +290,14 @@ private func makeRepairMeta(
   fileSystem.metadataByPath[fileB] = makeRepairMeta("b.bin", uploaded: true, uploading: true)
   let guardFail = engine.execute(plan: twoPlan, dryRun: false)
   #expect(guardFail.status == .failed)
-  #expect(guardFail.verificationMessage.contains("evicted 1 earlier file(s)"))
+  #expect(guardFail.verificationMessage.contains("evicted 1 earlier file"))
 
   fileSystem.evictedPaths.removeAll()
   fileSystem.metadataByPath.removeValue(forKey: fileB)
   fileSystem.failEvictOnPath = fileB
   let throwFail = engine.execute(plan: twoPlan, dryRun: false)
   #expect(throwFail.status == .failed)
-  #expect(throwFail.verificationMessage.contains("after evicting 1 file(s)"))
+  #expect(throwFail.verificationMessage.contains("after evicting 1 file"))
 }
 
 @Test func repairErrorLocalizedDescriptionsCoverAllCases() {

@@ -204,19 +204,15 @@ private struct StubAdapter: ProviderAdapter {
   let nestedSymlink = validTarget.appendingPathComponent("link.txt")
   try FileManager.default.createSymbolicLink(at: nestedSymlink, withDestinationURL: secretFile)
   for badRelative in ["", ".", "..", "../escape.txt", "/leading.txt", "link.txt"] {
-    let badEntry = FileSyncMetadata(
-      relativePath: badRelative,
-      isDirectory: false,
-      fileSize: 10,
-      isUploaded: false,
-      isUploading: false,
-      isExcludedFromSync: false
-    )
-    fileSystem.scanEntries = [badEntry]
-    #expect(throws: RepairError.pathOutsideCloudStorage(badRelative)) {
-      try engine.buildPlan(
-        request: RepairRequest(action: .retriggerUntracked, targetPath: validTarget.path)
+    for (action, uploaded) in [(RepairAction.retriggerUntracked, false), (.evictUploaded, true)] {
+      let entry = FileSyncMetadata(
+        relativePath: badRelative, isDirectory: false, fileSize: 10,
+        allocatedBytes: 10, isUploaded: uploaded, isUploading: false, isExcludedFromSync: false
       )
+      fileSystem.scanEntries = [entry]
+      #expect(throws: RepairError.pathOutsideCloudStorage(badRelative)) {
+        try engine.buildPlan(request: RepairRequest(action: action, targetPath: validTarget.path))
+      }
     }
   }
 }

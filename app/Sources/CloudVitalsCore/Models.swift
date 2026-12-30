@@ -38,7 +38,9 @@ public enum FindingCode: String, Sendable, Equatable, Codable, CaseIterable {
   case snapshotDrift
   /// Local files sit on disk with `isUploaded == false` and `isUploading == false`.
   case untrackedFiles
-  /// Retry table contains wedged entries (`next:'never'`, `excludedFromSync`, or `itemNotFound`).
+  /// Local files reported an active cloud upload error.
+  case uploadErrors
+  /// Retry table contains wedged entries (`next:'never'` or `itemNotFound`).
   case stuckRetry
   /// A registered FileProvider extension or provider application is not running.
   case providerOffline
@@ -48,6 +50,10 @@ public enum FindingCode: String, Sendable, Equatable, Codable, CaseIterable {
   case highCPU
   /// A third-party FileProvider extension is disabled in PlugInKit.
   case disabledExtension
+  /// Leftover user files remain in Google Drive's `DriveFS/canceled_uploads` directory.
+  case canceledUploads
+  /// Cached folder scan detected filenames that can block cloud synchronization.
+  case syncBlockers
   /// All diagnostic probes completed cleanly with no issues found.
   case healthy
 }
@@ -272,6 +278,12 @@ public struct FolderSyncReport: Sendable, Equatable, Codable {
   /// Bytes stored cloud-only (dataless) without consuming local disk space.
   public var cloudOnlyBytes: Int64 { max(0, totalBytes - allocatedBytes) }
 
+  /// Sync blockers that actively affect the current cloud provider on macOS.
+  public var activeSyncBlockers: [SyncBlocker] { syncBlockers.filter { !$0.isCrossPlatformOnly } }
+
+  /// Informational cross-platform filename notes (for example Windows-only characters on macOS).
+  public var compatibilityNotes: [SyncBlocker] { syncBlockers.filter(\.isCrossPlatformOnly) }
+
   /// Creates a folder synchronization status report.
   public init(
     rootPath: String,
@@ -328,6 +340,10 @@ public struct DiagnosticReport: Sendable, Equatable, Codable {
   public let recentFileProviderErrors: [String]
   /// Diagnostic probes that timed out or failed during collection.
   public let degradedProbes: [String]
+  /// Optional summary of leftover Google Drive canceled uploads.
+  public let canceledUploads: CanceledUploadsSummary?
+  /// Discovered cloud storage providers on this Mac (active, offline, disabled, or not configured).
+  public let installedProviders: [InstalledProviderStatus]
 
   /// Creates a diagnostic report.
   public init(
@@ -338,7 +354,9 @@ public struct DiagnosticReport: Sendable, Equatable, Codable {
     domainTransferProgress: [String: TransferProgress] = [:],
     driveState: DriveEngineState? = nil,
     recentFileProviderErrors: [String] = [],
-    degradedProbes: [String] = []
+    degradedProbes: [String] = [],
+    canceledUploads: CanceledUploadsSummary? = nil,
+    installedProviders: [InstalledProviderStatus] = []
   ) {
     self.overallSeverity = overallSeverity
     self.domains = domains
@@ -348,6 +366,8 @@ public struct DiagnosticReport: Sendable, Equatable, Codable {
     self.driveState = driveState
     self.recentFileProviderErrors = recentFileProviderErrors
     self.degradedProbes = degradedProbes
+    self.canceledUploads = canceledUploads
+    self.installedProviders = installedProviders
   }
 
   /// Menu-bar status light for this report, showing `.finding` (blue) when healthy and syncing.

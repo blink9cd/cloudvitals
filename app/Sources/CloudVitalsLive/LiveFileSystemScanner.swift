@@ -2,45 +2,6 @@ import CloudVitalsCore
 import Darwin
 import Foundation
 
-/// Errors thrown by `LiveFileSystemScanner` when host filesystem operations fail.
-public enum LiveFileSystemError: Error, LocalizedError, Sendable, Equatable,
-  CustomStringConvertible
-{
-  /// Target path does not exist or is not a readable directory.
-  case unreadableDirectory(String)
-  /// Available disk capacity could not be queried for the given path.
-  case unavailableCapacity(String)
-  /// Both `Darwin.clonefile` and `/bin/cp -c -R` fallback failed.
-  case cloneFailed(source: String, destination: String, detail: String)
-  /// Refused to reuse a directory path that already exists.
-  case directoryAlreadyExists(String)
-  /// Refused to operate on a symbolic link.
-  case symlinkNotAllowed(String)
-  /// Refused to evict an item that is not verified as uploaded.
-  case itemNotUploaded(String)
-
-  /// Human-readable description of the filesystem error.
-  public var description: String {
-    switch self {
-    case .unreadableDirectory(let path):
-      return "Directory does not exist or cannot be enumerated: \(path)"
-    case .unavailableCapacity(let path):
-      return "Unable to determine available volume capacity for: \(path)"
-    case .cloneFailed(let source, let destination, let detail):
-      return "APFS clone failed from '\(source)' to '\(destination)': \(detail)"
-    case .directoryAlreadyExists(let path):
-      return "Directory already exists at: \(path)"
-    case .symlinkNotAllowed(let path):
-      return "Refused to operate on symbolic link: \(path)"
-    case .itemNotUploaded(let path):
-      return "Refused to evict item that is not verified as uploaded: \(path)"
-    }
-  }
-
-  /// Localized error description matching `description`.
-  public var errorDescription: String? { description }
-}
-
 /// Live macOS filesystem scanner reading `URLResourceKey` metadata and cloning via APFS.
 public struct LiveFileSystemScanner: FileSystemScanning {
   private static let cloneTimeoutSeconds: Double = 120.0
@@ -107,15 +68,32 @@ public struct LiveFileSystemScanner: FileSystemScanning {
   /// Uses `opendir`/`readdir` instead of `FileManager.enumerator` because Foundation silently hides
   /// stray AppleDouble (`._*`) files on macOS.
   public func scanFolder(at path: String) throws -> [FileSyncMetadata] {
+    try scanFolder(at: path, onProgress: nil, shouldStop: nil)
+  }
+
+  /// Scans `path` with optional live progress callbacks and cooperative early-stop checks.
+  public func scanFolder(
+    at path: String,
+    onProgress: (@Sendable (FolderScanProgress) -> Void)?,
+    shouldStop: (@Sendable () -> Bool)?
+  ) throws -> [FileSyncMetadata] {
     let manager = FileManager.default
     var isDir: ObjCBool = false
     let rootURL = URL(fileURLWithPath: path).standardizedFileURL
+    var rootStat = Darwin.stat()
+    if Darwin.lstat(rootURL.path, &rootStat) == 0,
+      (rootStat.st_mode & S_IFMT) == S_IFLNK
+    {
+      throw LiveFileSystemError.symlinkNotAllowed(path)
+    }
     guard manager.fileExists(atPath: rootURL.path, isDirectory: &isDir), isDir.boolValue else {
       throw LiveFileSystemError.unreadableDirectory(path)
     }
 
     var results: [FileSyncMetadata] = []
-    try walkDirectory(dirURL: rootURL, relativePrefix: "", into: &results)
+    var state = WalkProgressState(onProgress: onProgress, shouldStop: shouldStop)
+    try walkDirectory(dirURL: rootURL, relativePrefix: "", state: &state, into: &results)
+    state.emitFinal()
     return results
   }
 
@@ -153,21 +131,29 @@ public struct LiveFileSystemScanner: FileSystemScanning {
     try FileManager.default.moveItem(atPath: sourcePath, toPath: destinationPath)
   }
 
-  /// Performs an APFS copy-on-write clone via `Darwin.clonefile` with `/bin/cp -c -R` fallback.
+  /// Performs an APFS copy-on-write clone via `Darwin.clonefile` with `/bin/cp -c -R -P` fallback.
   public func cloneItem(from sourcePath: String, to destinationPath: String) throws {
     if Darwin.clonefile(sourcePath, destinationPath, UInt32(CLONE_NOFOLLOW)) == 0 {
       return
     }
     let cloneErrorCode = errno
+    var destStat = Darwin.stat()
+    if Darwin.lstat(destinationPath, &destStat) == 0 {
+      throw LiveFileSystemError.cloneFailed(
+        source: sourcePath,
+        destination: destinationPath,
+        detail: "destination already exists (clonefile errno \(cloneErrorCode))"
+      )
+    }
     let result = try runner.run(
       executable: "/bin/cp",
-      arguments: ["-c", "-R", "--", sourcePath, destinationPath],
+      arguments: ["-c", "-R", "-P", "--", sourcePath, destinationPath],
       timeoutSeconds: Self.cloneTimeoutSeconds
     )
     guard result.exitCode == 0 && !result.timedOut else {
       let reason =
         result.timedOut
-        ? "cp -c -R timed out (clonefile errno \(cloneErrorCode))"
+        ? "cp -c -R -P timed out (clonefile errno \(cloneErrorCode))"
         : "\(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)) (clonefile errno \(cloneErrorCode))"
       throw LiveFileSystemError.cloneFailed(
         source: sourcePath,
@@ -233,6 +219,9 @@ extension LiveFileSystemScanner {
   private func readDirectoryEntries(at dirURL: URL) throws -> [String] {
     let dirFD = Darwin.open(dirURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
     guard dirFD >= 0 else {
+      if errno == ELOOP {
+        throw LiveFileSystemError.symlinkNotAllowed(dirURL.path)
+      }
       throw LiveFileSystemError.unreadableDirectory(dirURL.path)
     }
     guard let dir = Darwin.fdopendir(dirFD) else {
@@ -257,11 +246,15 @@ extension LiveFileSystemScanner {
   private func walkDirectory(
     dirURL: URL,
     relativePrefix: String,
+    state: inout WalkProgressState,
     into results: inout [FileSyncMetadata]
   ) throws {
+    try state.checkStop()
+    state.enterFolder(relativePrefix)
     let childNames = try readDirectoryEntries(at: dirURL)
     let keys = Self.metadataKeySet.union([.isSymbolicLinkKey])
     for name in childNames {
+      try state.checkStop()
       let itemURL = dirURL.appendingPathComponent(name)
       let relative = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
       let values: URLResourceValues
@@ -278,10 +271,16 @@ extension LiveFileSystemScanner {
       }
       let meta = makeMetadata(relativePath: relative, from: values)
       results.append(meta)
+      state.record(meta)
       if meta.isDirectory {
         do {
-          try walkDirectory(dirURL: itemURL, relativePrefix: relative, into: &results)
-        } catch LiveFileSystemError.unreadableDirectory {
+          try walkDirectory(
+            dirURL: itemURL,
+            relativePrefix: relative,
+            state: &state,
+            into: &results
+          )
+        } catch LiveFileSystemError.unreadableDirectory, LiveFileSystemError.symlinkNotAllowed {
           continue
         }
       }

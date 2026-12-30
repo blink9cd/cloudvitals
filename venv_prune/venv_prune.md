@@ -98,7 +98,7 @@ A directory is judged by what it contains, not what it is called:
 ```text
 .tools-venv/pyvenv.cfg       present    -> is_virtualenv(".tools-venv")      == True
 venv/pyvenv.cfg              present    -> is_virtualenv("venv")             == True
-menubar/                     no marker  -> is_virtualenv("menubar")          == False
+app/                         no marker  -> is_virtualenv("app")              == False
 ```
 
 ## Testing venv_prune itself

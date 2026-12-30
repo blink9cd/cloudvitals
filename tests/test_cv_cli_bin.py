@@ -413,20 +413,21 @@ class StatusModeTest(unittest.TestCase):
         self.assertIn(("cli_executable", "invalid"), rows)
         self.assertEqual(len(reasons), 3)
 
-        _write_settings(
-            settings_file,
-            {
-                "format": cloudvitals.SETTINGS_FORMAT,
-                "python": str(kit.home / "missing-python3"),
-                "script": f"{kit.host.script}\x00bad",
-                "cli_executable": "",
-            },
-        )
-        rows, reasons = cloudvitals.check_settings(settings_file)
-        self.assertIn(("python", "missing"), rows)
-        self.assertIn(("script", "missing"), rows)
-        self.assertIn(("cli_executable", "invalid"), rows)
-        self.assertEqual(len(reasons), 3)
+        for bad_script in (f"{kit.host.script}\x00bad", "relative/cloudvitals.py"):
+            _write_settings(
+                settings_file,
+                {
+                    "format": cloudvitals.SETTINGS_FORMAT,
+                    "python": str(kit.home / "missing-python3"),
+                    "script": bad_script,
+                    "cli_executable": "",
+                },
+            )
+            rows, reasons = cloudvitals.check_settings(settings_file)
+            self.assertIn(("python", "missing"), rows)
+            self.assertIn(("script", "invalid"), rows)
+            self.assertIn(("cli_executable", "invalid"), rows)
+            self.assertEqual(len(reasons), 3)
 
         fake_py = kit.home / "bin" / "python3"
         _write_text(fake_py, "")

@@ -34,22 +34,16 @@ extension CloudVitalsService {
     guard let providerID, !providerID.isEmpty else {
       return domains
     }
-    let needle = providerID.lowercased()
-    let adapterMatch = adapters.first { $0.providerID.lowercased() == needle }
-    let displayNeedle = adapterMatch?.displayName.lowercased()
+    let needles = providerMatchNeedles(for: providerID)
     return domains.filter { domain in
-      let idLower = domain.id.lowercased()
-      let nameLower = domain.displayName.lowercased()
-      let mountLower = domain.mountPath.lowercased()
-      if idLower.contains(needle) || nameLower.contains(needle) || mountLower.contains(needle) {
-        return true
+      let fields = [
+        domain.id.lowercased(),
+        domain.displayName.lowercased(),
+        domain.mountPath.lowercased(),
+      ]
+      return fields.contains { field in
+        needles.contains { field.contains($0) }
       }
-      if let displayNeedle {
-        let compact = displayNeedle.replacingOccurrences(of: " ", with: "")
-        return nameLower.contains(displayNeedle) || mountLower.contains(compact)
-          || idLower.contains(compact)
-      }
-      return false
     }
   }
 
@@ -112,20 +106,54 @@ extension CloudVitalsService {
   }
 
   func providerMatchNeedles(for providerID: String) -> [String] {
-    let needle = providerID.lowercased()
-    var needles: [String] = [needle]
-    if let adapterMatch = adapters.first(where: { $0.providerID.lowercased() == needle }) {
-      let displayLower = adapterMatch.displayName.lowercased()
-      let compact = displayLower.replacingOccurrences(of: " ", with: "")
-      let extLower = adapterMatch.extensionProcessName.lowercased()
-      needles.append(contentsOf: [displayLower, compact, extLower])
-      if needle == "google-drive" {
-        needles.append("drivefs")
-      } else if needle == "dropbox" {
-        needles.append("getdropbox")
-      }
+    ProviderMatcher.matchNeedles(forProviderID: providerID, adapters: adapters)
+  }
+
+  func extractProbeOutput(
+    _ result: ProcessResult?,
+    probeName: String,
+    degradedProbes: inout [String]
+  ) -> String? {
+    guard let result else {
+      degradedProbes.append("\(probeName): failed to launch")
+      return nil
     }
-    return needles
+    if result.timedOut {
+      degradedProbes.append("\(probeName): timed out")
+      return nil
+    }
+    if result.stdout.isEmpty {
+      if result.exitCode != 0 {
+        degradedProbes.append("\(probeName): exit \(result.exitCode)")
+      }
+      return nil
+    }
+    return result.stdout
+  }
+
+  func folderTransferProgress(
+    for resolvedPath: String,
+    shouldStop: (@Sendable () -> Bool)? = nil
+  ) -> TransferProgress? {
+    guard isInsideCloudStorage(resolvedPath),
+      let dump = readDumpSummary(shouldStop: shouldStop)
+    else {
+      return nil
+    }
+    let mounts = (try? fileSystem.listDomainMounts()) ?? []
+    let domains = DomainMerger.merge(dumpDomains: dump.domains, mountPaths: mounts)
+    let normalizedTarget = standardizePath(resolvedPath)
+    guard
+      let matchedDomain = domains.first(where: { domain in
+        guard !domain.mountPath.isEmpty else { return false }
+        let normalizedMount = standardizePath(domain.mountPath)
+        return normalizedTarget == normalizedMount
+          || normalizedTarget.hasPrefix(normalizedMount + "/")
+      })
+    else {
+      return nil
+    }
+    return dump.domainTransferProgress[matchedDomain.id]
   }
 
   func isInsideCloudStorage(_ path: String) -> Bool {
@@ -162,5 +190,175 @@ extension CloudVitalsService {
   func standardizePath(_ path: String) -> String {
     guard !path.isEmpty else { return "" }
     return URL(fileURLWithPath: path).standardizedFileURL.path
+  }
+
+  /// Supported `--last` lookback windows accepted by `runDoctor(logWindow:logLimit:)`.
+  public static let allowedLogWindows: [String] = ["5m", "15m", "1h", "6h", "24h"]
+  /// Default lookback window when an unsupported value is supplied.
+  public static let defaultLogWindow = "1h"
+  /// Minimum allowed unified log entry limit.
+  public static let minLogLimit = 1
+  /// Maximum allowed unified log entry limit.
+  public static let maxLogLimit = 500
+  /// Default maximum number of largest local files returned by `inspectFolder`.
+  public static let defaultLargestLocalFilesLimit = 10
+  /// Minimum allowed largest-local-files limit for `inspectFolder`.
+  public static let minLargestLocalFilesLimit = 1
+  /// Maximum allowed largest-local-files limit for `inspectFolder`.
+  public static let maxLargestLocalFilesLimit = 500
+  private static let iCloudDriveExtensionID = "com.apple.CloudDocs.iCloudDriveFileProvider"
+  private static let iCloudDriveRelativePath = "Library/Mobile Documents/com~apple~CloudDocs"
+
+  static func validatedLogWindow(_ rawWindow: String) -> String {
+    allowedLogWindows.contains(rawWindow) ? rawWindow : defaultLogWindow
+  }
+
+  static func clampedLogLimit(_ rawLimit: Int) -> Int {
+    min(maxLogLimit, max(minLogLimit, rawLimit))
+  }
+
+  static func clampedLargestLocalFilesLimit(_ rawLimit: Int) -> Int {
+    min(maxLargestLocalFilesLimit, max(minLargestLocalFilesLimit, rawLimit))
+  }
+
+  func buildInstalledProviders(
+    domains: [DomainInfo],
+    extensions: [ExtensionStatus],
+    providerID: String?
+  ) -> [InstalledProviderStatus] {
+    var seenIDs: Set<String> = []
+    var representedAdapterIDs: Set<String> = []
+    var results = mountedProviderStatuses(
+      domains: domains,
+      seenIDs: &seenIDs,
+      representedAdapterIDs: &representedAdapterIDs
+    )
+    if let icloud = iCloudDriveProviderStatus(providerID: providerID),
+      seenIDs.insert(icloud.id).inserted
+    {
+      results.append(icloud)
+    }
+    results.append(
+      contentsOf: unmountedExtensionStatuses(
+        extensions: extensions,
+        domains: domains,
+        seenIDs: &seenIDs,
+        representedAdapterIDs: representedAdapterIDs
+      )
+    )
+    return results
+  }
+
+  private func mountedProviderStatuses(
+    domains: [DomainInfo],
+    seenIDs: inout Set<String>,
+    representedAdapterIDs: inout Set<String>
+  ) -> [InstalledProviderStatus] {
+    var results: [InstalledProviderStatus] = []
+    for domain in domains {
+      let inferredID = inferredAdapterID(
+        candidates: [domain.id, domain.displayName, domain.mountPath]
+      )
+      if let inferredID { representedAdapterIDs.insert(inferredID) }
+      let isActive = domain.extensionPID != nil
+      let folderPath =
+        (!domain.mountPath.isEmpty && !domain.mountPath.hasPrefix("<FPFS>"))
+        ? standardizePath(domain.mountPath)
+        : nil
+      guard seenIDs.insert(domain.id).inserted else { continue }
+      results.append(
+        InstalledProviderStatus(
+          id: domain.id,
+          displayName: domain.displayName,
+          state: isActive ? .active : .offline,
+          detail: isActive ? "Synced mount in CloudStorage" : "Extension not running",
+          folderPath: folderPath,
+          providerID: inferredID
+        )
+      )
+    }
+    return results
+  }
+
+  private func iCloudDriveProviderStatus(providerID: String?) -> InstalledProviderStatus? {
+    let cloudDocsPath = URL(fileURLWithPath: fileSystem.homeDirectory)
+      .appendingPathComponent(Self.iCloudDriveRelativePath)
+      .standardizedFileURL.path
+    guard shouldIncludeICloudDrive(providerID: providerID),
+      fileSystem.fileExists(at: cloudDocsPath)
+    else {
+      return nil
+    }
+    return InstalledProviderStatus(
+      id: Self.iCloudDriveExtensionID,
+      displayName: "iCloud Drive",
+      state: .active,
+      detail: "Active in Mobile Documents; inspectable in Folder Monitor",
+      folderPath: cloudDocsPath,
+      providerID: nil
+    )
+  }
+
+  private func unmountedExtensionStatuses(
+    extensions: [ExtensionStatus],
+    domains: [DomainInfo],
+    seenIDs: inout Set<String>,
+    representedAdapterIDs: Set<String>
+  ) -> [InstalledProviderStatus] {
+    var results: [InstalledProviderStatus] = []
+    for ext in extensions {
+      guard !ext.id.hasPrefix("com.apple.") else { continue }
+      let extAdapterID = inferredAdapterID(candidates: [ext.id])
+      let isMounted =
+        domains.contains { domain in
+          domain.id == ext.id || domain.id.hasPrefix(ext.id + "/")
+        } || (extAdapterID.map { representedAdapterIDs.contains($0) } ?? false)
+      guard !isMounted, seenIDs.insert(ext.id).inserted else { continue }
+      let displayName = displayNameForExtension(ext.id, adapterID: extAdapterID)
+      let state: ProviderInstallState = ext.isEnabled ? .notConfigured : .disabled
+      let detail =
+        ext.isEnabled
+        ? "Extension installed; no folder mounted in CloudStorage"
+        : "Disabled in System Settings -> Login Items & Extensions"
+      results.append(
+        InstalledProviderStatus(
+          id: ext.id,
+          displayName: displayName,
+          state: state,
+          detail: detail,
+          folderPath: nil,
+          providerID: extAdapterID
+        )
+      )
+    }
+    return results
+  }
+
+  private func shouldIncludeICloudDrive(providerID: String?) -> Bool {
+    guard let providerID, !providerID.isEmpty else { return true }
+    let lower = providerID.lowercased()
+    return lower.contains("icloud") || lower.contains("clouddocs")
+  }
+
+  private func inferredAdapterID(candidates: [String]) -> String? {
+    ProviderMatcher.matchProviderID(inCandidates: candidates, adapters: adapters)
+  }
+
+  private func displayNameForExtension(_ extensionID: String, adapterID: String?) -> String {
+    if let adapterID,
+      let adapter = adapters.first(where: { $0.providerID == adapterID })
+    {
+      return adapter.displayName
+    }
+    let lower = extensionID.lowercased()
+    if lower.contains("com.box.") || lower.contains("box.desktop") || lower.contains("boxdrive") {
+      return "Box"
+    }
+    if lower.contains("pcloud") { return "pCloud" }
+    if lower.contains("mega") { return "MEGA" }
+    if lower.contains("nextcloud") { return "Nextcloud" }
+    if lower.contains("owncloud") { return "ownCloud" }
+    if lower.contains("synology") { return "Synology Drive" }
+    return extensionID
   }
 }

@@ -40,3 +40,31 @@ public struct DropboxAdapter: ProviderAdapter {
     nil
   }
 }
+
+extension CloudVitalsService {
+  func matchingAdapters(for providerID: String?) -> [any ProviderAdapter] {
+    if let providerID, !providerID.isEmpty {
+      let needle = providerID.lowercased()
+      return adapters.filter { $0.providerID.lowercased() == needle }
+    }
+    return adapters
+  }
+
+  func readProviderEngineState(providerID: String?) -> DriveEngineState? {
+    for adapter in matchingAdapters(for: providerID) {
+      if let state = try? adapter.readEngineState() {
+        return state
+      }
+    }
+    return nil
+  }
+
+  func readCanceledUploads(providerID: String?) -> CanceledUploadsSummary? {
+    for adapter in matchingAdapters(for: providerID) {
+      if let summary = adapter.readCanceledUploads() {
+        return summary
+      }
+    }
+    return nil
+  }
+}

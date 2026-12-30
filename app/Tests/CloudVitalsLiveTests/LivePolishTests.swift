@@ -89,6 +89,67 @@ struct LivePolishTests {
     #expect(fileEntry?.fileSize == 4_096)
     #expect((fileEntry?.allocatedBytes ?? 0) >= 4_096)
   }
+
+  @Test func inspectFolderHonorsAndClampsMaxLargestLocalFiles() throws {
+    let entries: [FileSyncMetadata] = (1...520).map { index in
+      FileSyncMetadata(
+        relativePath: String(format: "file-%04d.bin", index),
+        isDirectory: false,
+        fileSize: Int64(index * 1_024),
+        allocatedBytes: Int64(index * 1_024),
+        isUploaded: true,
+        isUploading: false,
+        isExcludedFromSync: false,
+        uploadingError: nil
+      )
+    }
+    let service = CloudVitalsService(
+      runner: CapturingProcessRunner(stdout: ""),
+      fileSystem: StubLocalFilesScanner(entries: entries),
+      processes: LiveProcessInspector(runner: CapturingProcessRunner(stdout: "")),
+      clock: LiveClock(),
+      adapters: []
+    )
+
+    let defaultReport = try service.inspectFolder(path: "/tmp/stub-folder")
+    #expect(defaultReport.largestLocalFiles.count == 10)
+    #expect(defaultReport.largestLocalFiles.first?.relativePath == "file-0520.bin")
+
+    let customReport = try service.inspectFolder(
+      path: "/tmp/stub-folder",
+      maxLargestLocalFiles: 25
+    )
+    #expect(customReport.largestLocalFiles.count == 25)
+
+    let lowerClamped = try service.inspectFolder(
+      path: "/tmp/stub-folder",
+      maxLargestLocalFiles: 0
+    )
+    #expect(lowerClamped.largestLocalFiles.count == 1)
+
+    let upperClamped = try service.inspectFolder(
+      path: "/tmp/stub-folder",
+      maxLargestLocalFiles: 999
+    )
+    #expect(upperClamped.largestLocalFiles.count == 500)
+  }
+}
+
+private struct StubLocalFilesScanner: FileSystemScanning {
+  let cloudStorageRoot = "/tmp/CloudStorage"
+  let homeDirectory = "/tmp"
+  let entries: [FileSyncMetadata]
+
+  func listDomainMounts() throws -> [String] { [] }
+  func scanFolder(at path: String) throws -> [FileSyncMetadata] { entries }
+  func itemMetadata(at path: String) throws -> FileSyncMetadata { entries[0] }
+  func availableCapacityBytes(at path: String) throws -> Int64 { 0 }
+  func moveItem(from sourcePath: String, to destinationPath: String) throws {}
+  func cloneItem(from sourcePath: String, to destinationPath: String) throws {}
+  func createDirectory(at path: String) throws {}
+  func removeItem(at path: String) throws {}
+  func evictItem(at path: String) throws {}
+  func fileExists(at path: String) -> Bool { false }
 }
 
 private final class CapturingProcessRunner: ProcessRunning, @unchecked Sendable {

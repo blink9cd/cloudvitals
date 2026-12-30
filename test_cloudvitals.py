@@ -83,7 +83,7 @@ class ParserAndBootstrapTest(unittest.TestCase):
         self.assertIn("Exit codes:", text)
         self.assertIn("(default: table)", text)
         self.assertNotIn(
-            "--mode {version,bundle,install,uninstall,status} what to do (default:",
+            "--mode {version,bundle,install,uninstall,status,enable,disable} what to do (default:",
             text,
         )
 
@@ -232,7 +232,7 @@ class BundleModeTest(unittest.TestCase):
             default_opts.plist_extra,
             {
                 "CFBundleIconFile": app_icon.ICON_FILE_KEY,
-                "LSUIElement": False,
+                "LSUIElement": True,
             },
         )
 
@@ -242,7 +242,7 @@ class BundleModeTest(unittest.TestCase):
         self.assertTrue(portable_opts.secure_timestamp)
         self.assertEqual(portable_opts.automation_prompt, cloudvitals.AUTOMATION_PROMPT)
         self.assertEqual(portable_opts.entitlements, cloudvitals.ENTITLEMENTS_FILE)
-        self.assertIs(portable_opts.plist_extra["LSUIElement"], False)
+        self.assertIs(portable_opts.plist_extra["LSUIElement"], True)
         self.assertEqual(
             portable_opts.homebrew_runtime,
             {
@@ -467,6 +467,21 @@ class InstallAndUninstallTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(custom_out.getvalue())["verdict"], "off")
         self.assertEqual(kit.out.getvalue(), "")
+
+    def test_install_cli_binary_refuses_symlink_source(self) -> None:
+        kit = _make_host_kit(self)
+        target = kit.home / "real-cli"
+        atomic_write.replace_bytes(target, b"#!/bin/sh\n", mode=0o755)
+        link = kit.home / "link-cli"
+        link.symlink_to(target)
+        with self.assertRaises(atomic_write.ReadRefused):
+            cloudvitals.cv_cli_bin.install_cli_binary(
+                kit.host,
+                kit.layout,
+                cloudvitals.package_dir(kit.host),
+                kit.home / "bin",
+                built=link,
+            )
 
 
 class RealHostTest(unittest.TestCase):
